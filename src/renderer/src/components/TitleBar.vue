@@ -1,4 +1,5 @@
 <script setup lang="ts">
+defineProps<{ maximized: boolean }>()
 defineEmits<{ (e: 'toggle-sidebar'): void }>()
 
 function minimize() {
@@ -44,9 +45,55 @@ function close() {
     <span class="spacer" />
 
     <div class="controls">
-      <button class="win-btn" title="最小化" @click="minimize">—</button>
-      <button class="win-btn" title="最大化" @click="toggleMaximize">□</button>
-      <button class="win-btn close" title="关闭" @click="close">✕</button>
+      <button class="win-btn" title="最小化" @click="minimize">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <line x1="2.4" y1="6" x2="9.6" y2="6" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </button>
+
+      <button class="win-btn" :title="maximized ? '向下还原' : '最大化'" @click="toggleMaximize">
+        <!-- 已最大化时显示"还原"图标：两个错开的方框 -->
+        <svg v-if="maximized" width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <rect
+            x="1.4"
+            y="3.8"
+            width="6.8"
+            height="6.8"
+            rx="1.2"
+            stroke="currentColor"
+            stroke-width="1.2"
+          />
+          <path
+            d="M3.8 3.8V2.6a1.2 1.2 0 0 1 1.2-1.2h4.4a1.2 1.2 0 0 1 1.2 1.2v4.4a1.2 1.2 0 0 1-1.2 1.2h-1.2"
+            stroke="currentColor"
+            stroke-width="1.2"
+          />
+        </svg>
+
+        <!-- 未最大化时显示单方框 -->
+        <svg v-else width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <rect
+            x="1.8"
+            y="1.8"
+            width="8.4"
+            height="8.4"
+            rx="1.4"
+            stroke="currentColor"
+            stroke-width="1.2"
+          />
+        </svg>
+      </button>
+
+      <button class="win-btn close" title="关闭" @click="close">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <path
+            d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"
+            stroke="currentColor"
+            stroke-width="1.2"
+            stroke-linecap="round"
+          />
+        </svg>
+      </button>
     </div>
   </header>
 </template>
@@ -107,9 +154,8 @@ function close() {
 }
 
 .win-btn {
-  width: 34px;
-  height: 30px;
-  font-size: 12px;
+  width: 36px;
+  height: 32px;
 }
 
 .win-btn:hover {
@@ -122,7 +168,12 @@ function close() {
   color: var(--paper);
 }
 
-/* 侧栏收起时，图标里的竖线淡出，暗示当前状态 */
+.side-line {
+  transition: opacity 0.2s;
+}
+
+/* 侧栏收起时，图标里的竖线淡出，暗示当前状态。
+   .app 是 App.vue 里的祖先元素，scoped 只为最后一节加属性，所以能命中。 */
 .app.collapsed .side-line {
   opacity: 0.18;
 }
