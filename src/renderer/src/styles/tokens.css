@@ -19,6 +19,11 @@
   --radius: 15px;
   --radius-sm: 8px;
 
+  /* 窗口四周留出的透明边距，用来画外阴影。
+     必须与主进程 src/main/window.ts 里的 WINDOW_MARGIN 保持一致，
+     否则阴影会被窗口边界裁掉，看起来又硬又假。 */
+  --window-margin: 32px;
+
   --sidebar-w: 240px;
   --titlebar-h: 44px;
 

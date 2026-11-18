@@ -42,18 +42,33 @@ function onItem(item: NavItem) {
     </nav>
 
     <div class="foot">
-      <button class="avatar" title="个人主页" @click="$emit('navigate', 'profile')">杨</button>
-      <button class="foot-btn" @click="$emit('navigate', 'settings')">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-          <circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.3" />
+      <button
+        class="avatar"
+        :class="{ active: current === 'profile' }"
+        title="个人主页"
+        aria-label="个人主页"
+        @click="$emit('navigate', 'profile')"
+      >
+        杨
+      </button>
+      <button
+        class="foot-btn"
+        :class="{ active: current === 'settings' }"
+        title="设置"
+        aria-label="设置"
+        @click="$emit('navigate', 'settings')"
+      >
+        <!-- 滑块式设置图标，与设计稿一致 -->
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
           <path
-            d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1"
+            d="M2.6 4.6h1M7.5 4.6h5.9M2.6 11.4h5.9M12.5 11.4h.9"
             stroke="currentColor"
             stroke-width="1.3"
             stroke-linecap="round"
           />
+          <circle cx="5.6" cy="4.6" r="1.9" stroke="currentColor" stroke-width="1.3" />
+          <circle cx="10.6" cy="11.4" r="1.9" stroke="currentColor" stroke-width="1.3" />
         </svg>
-        <span>设置</span>
       </button>
     </div>
   </aside>
@@ -152,26 +167,33 @@ function onItem(item: NavItem) {
   color: var(--ink-4);
 }
 
+/* 左下角：头像靠左、设置图标靠右，横排 */
 .foot {
-  padding: 12px 12px 14px;
+  padding: 12px;
   border-top: 1px solid var(--line-soft);
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  /* 收起时侧栏宽度归零，这里必须撑住，否则底部两个按钮会被压扁 */
   min-width: var(--sidebar-w);
+  box-sizing: border-box;
 }
 
 .avatar {
   width: 36px;
   height: 36px;
-  margin-left: 8px;
+  flex-shrink: 0;
   border-radius: 50%;
   border: none;
   background: var(--ink);
-  color: var(--paper);
+  color: #fff;
   font-family: var(--font-sans);
   font-size: 14px;
   font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   transition: opacity 0.15s;
 }
@@ -180,25 +202,39 @@ function onItem(item: NavItem) {
   opacity: 0.85;
 }
 
+.avatar.active {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* 设置：只留图标，尺寸与头像对齐 */
 .foot-btn {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 38px;
-  padding: 0 10px;
+  justify-content: center;
   border: none;
   background: transparent;
   border-radius: var(--radius-sm);
   color: var(--ink-3);
-  font-family: var(--font-sans);
-  font-size: 13.5px;
   cursor: pointer;
-  text-align: left;
   transition: background 0.15s, color 0.15s;
 }
 
 .foot-btn:hover {
   background: var(--hover);
   color: var(--ink);
+}
+
+.foot-btn.active {
+  background: var(--active);
+  color: var(--ink);
+}
+
+.foot-btn svg {
+  flex-shrink: 0;
 }
 </style>

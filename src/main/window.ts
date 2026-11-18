@@ -4,11 +4,11 @@ import { join } from 'path'
 /**
  * 窗口四周留出的透明边距，用来画外阴影。
  *
- * 为什么要有它：CSS 的 box-shadow 画在元素外面，
- * 如果窗口正好贴着内容边界，阴影会被裁掉，看起来就和别的白窗口糊在一起。
- * 所以窗口比可见卡片大一圈，多出来的部分全透明，阴影就画在那里。
+ * 为什么是 32：CSS 阴影最大一层向下延伸约 28px
+ * （blur 48/2 + spread -16 + offset 20），边距小于这个数就会被裁掉，
+ * 看起来又硬又假。改动这里必须同步 tokens.css 里的 --window-margin。
  */
-export const WINDOW_MARGIN = 16
+export const WINDOW_MARGIN = 32
 
 /**
  * 创建主窗口。

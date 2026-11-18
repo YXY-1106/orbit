@@ -64,7 +64,7 @@ function go(view: string) {
 <style scoped>
 .shell {
   height: 100%;
-  padding: 16px;
+  padding: var(--window-margin);
   display: flex;
   box-sizing: border-box;
   transition: padding 0.18s ease;
@@ -83,11 +83,13 @@ function go(view: string) {
   border-radius: var(--radius);
   border: 1px solid rgba(10, 15, 22, 0.08);
   overflow: hidden;
-  /* 外阴影画在 shell 的透明边距里，窗口才不会和桌面其他白窗口糊在一起 */
+  /* 三层阴影，按 ui.html 的层次来。
+     最大一层向下延伸约 28px（blur 48/2 + spread -16 + offset 20），
+     所以 --window-margin 必须 ≥ 32px 才不会被裁掉。 */
   box-shadow:
-    0 1px 2px rgba(10, 15, 22, 0.05),
-    0 8px 24px rgba(10, 15, 22, 0.10),
-    0 32px 64px -24px rgba(10, 15, 22, 0.18);
+    0 1px 3px rgba(10, 15, 22, 0.05),
+    0 10px 24px rgba(10, 15, 22, 0.10),
+    0 20px 48px -16px rgba(10, 15, 22, 0.18);
   transition: border-radius 0.18s ease, box-shadow 0.18s ease;
 }
 
