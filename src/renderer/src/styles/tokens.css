@@ -1,0 +1,125 @@
+/* ============================================================
+   Orbit 设计令牌
+   全站只有白、灰、黑，不使用任何彩色。状态靠深浅与字重区分。
+   ============================================================ */
+:root {
+  --paper: #ffffff;
+  --canvas: #f4f5f7;
+
+  --ink: #0a0f16;
+  --ink-2: #4e5a6b;
+  --ink-3: #7e8a9d;
+  --ink-4: #aeb8c4;
+
+  --line: #e4e7eb;
+  --line-soft: #f0f2f5;
+  --hover: #f7f8fa;
+  --active: #ebedf0;
+
+  --radius: 15px;
+  --radius-sm: 8px;
+
+  --sidebar-w: 240px;
+  --titlebar-h: 44px;
+
+  --font-sans: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei",
+    "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "SF Mono", monospace;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+/* 窗口是透明的，圆角由 .app 的 border-radius 切出来 */
+body {
+  background: transparent;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* 输入类元素恢复可选中 */
+input,
+textarea,
+[contenteditable="true"] {
+  user-select: text;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 10px;
+  border: 3px solid var(--paper);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ============================================================
+   页面通用骨架：各视图共用，避免每个文件重复写
+   ============================================================ */
+.page {
+  padding: 44px 56px 56px;
+  max-width: 1080px;
+}
+
+.page-head {
+  padding-bottom: 26px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 30px;
+}
+
+.page-head h1 {
+  font-size: 29px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.page-head p {
+  font-size: 13.5px;
+  color: var(--ink-3);
+  margin-top: 8px;
+  line-height: 1.75;
+}
+
+.sec-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.row-item {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.row-item:last-child {
+  border-bottom: none;
+}
+

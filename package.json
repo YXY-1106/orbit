@@ -1,0 +1,18 @@
+{
+  "name": "orbit",
+  "version": "0.1.0",
+  "description": "Orbit · 文件优先的个人学习与工作台",
+  "main": "./out/main/index.js",
+  "author": "",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "vue": "^3.5.45"
+  }
+}
