@@ -45,7 +45,7 @@ function onItem(item: NavItem) {
       <button
         class="avatar"
         :class="{ active: current === 'profile' }"
-        title="个人主页"
+        data-tip="个人主页"
         aria-label="个人主页"
         @click="$emit('navigate', 'profile')"
       >
@@ -54,7 +54,7 @@ function onItem(item: NavItem) {
       <button
         class="foot-btn"
         :class="{ active: current === 'settings' }"
-        title="设置"
+        data-tip="设置"
         aria-label="设置"
         @click="$emit('navigate', 'settings')"
       >
@@ -78,7 +78,6 @@ function onItem(item: NavItem) {
 .sidebar {
   width: var(--sidebar-w);
   flex-shrink: 0;
-  border-right: 1px solid var(--line-soft);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -89,7 +88,6 @@ function onItem(item: NavItem) {
 .app.collapsed .sidebar {
   width: 0;
   opacity: 0;
-  border-right-color: transparent;
   pointer-events: none;
 }
 

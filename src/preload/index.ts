@@ -1,10 +1,31 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  AppSettings,
+  CloseBehavior,
+  ExternalNoteChange,
+  NoteDoc,
+  NoteMutationResult,
+  OpenWorkspaceResult,
+  SearchHit,
+  RecentWorkspace,
+  WorkspaceConfig,
+  WorkspaceStartup,
+  WorkspaceState
+} from '../shared/types'
 
-export type CloseBehavior = 'minimize' | 'quit'
-
-export interface AppSettings {
-  closeBehavior: CloseBehavior
-  sidebarCollapsed: boolean
+// 类型统一放在 shared，这里重导出，渲染进程仍然从 preload 取类型
+export type {
+  AppSettings,
+  CloseBehavior,
+  ExternalNoteChange,
+  NoteDoc,
+  NoteMutationResult,
+  RecentWorkspace,
+  SearchHit,
+  WorkspaceConfig,
+  WorkspaceState,
+  WorkspaceStartup,
+  OpenWorkspaceResult
 }
 
 /**
@@ -27,7 +48,16 @@ const api = {
       const handler = (_e: unknown, maximized: boolean) => cb(maximized)
       ipcRenderer.on('window:maximized-changed', handler)
       return () => ipcRenderer.removeListener('window:maximized-changed', handler)
-    }
+    },
+
+    /**
+     * 自定义缩放：在卡片边缘按下时开始（传按下瞬间的屏幕坐标做基准），
+     * 移动时传屏幕坐标，主进程换算成新 bounds。
+     */
+    beginResize: (dir: string, screenX: number, screenY: number): Promise<boolean> =>
+      ipcRenderer.invoke('window:beginResize', dir, screenX, screenY),
+    resizeTo: (x: number, y: number): Promise<void> => ipcRenderer.invoke('window:resizeMove', x, y),
+    endResize: (): Promise<void> => ipcRenderer.invoke('window:endResize')
   },
 
   settings: {
@@ -42,8 +72,99 @@ const api = {
     }
   },
 
+  workspace: {
+    /** 启动状态：勾了不再询问就直接带回已打开的工作区 */
+    startup: (): Promise<WorkspaceStartup> => ipcRenderer.invoke('workspace:startup'),
+    /** 让用户选一个文件夹，只返回路径，打开与否由界面决定 */
+    pickDirectory: (defaultPath?: string): Promise<string | null> =>
+      ipcRenderer.invoke('workspace:pick', defaultPath),
+    /**
+     * 打开工作区。claim=false 时遇到无标记目录会返回 needsClaim，
+     * 界面确认后再以 claim=true 调一次，才写入 .orbit/workspace.json。
+     */
+    open: (root: string, claim: boolean): Promise<OpenWorkspaceResult> =>
+      ipcRenderer.invoke('workspace:open', root, claim),
+    /** 打开系统默认位置（文档/Orbit）的工作区，缺失时自动初始化 */
+    openDefault: (): Promise<OpenWorkspaceResult> => ipcRenderer.invoke('workspace:openDefault'),
+    /** 在指定位置下新建并打开工作区；parent 留空用设置里的默认位置 */
+    create: (name: string, parent?: string): Promise<OpenWorkspaceResult> =>
+      ipcRenderer.invoke('workspace:create', name, parent),
+    openInExplorer: (): Promise<void> => ipcRenderer.invoke('workspace:openInExplorer'),
+
+    /** 工作区被主进程切换后广播，返回取消订阅函数 */
+    onChanged: (cb: (state: WorkspaceState) => void): (() => void) => {
+      const handler = (_e: unknown, state: WorkspaceState) => cb(state)
+      ipcRenderer.on('workspace:changed', handler)
+      return () => ipcRenderer.removeListener('workspace:changed', handler)
+    },
+
+    /** 工作区级配置（自动保存延迟等），存 .orbit/config.json */
+    getConfig: (): Promise<WorkspaceConfig> => ipcRenderer.invoke('workspace:getConfig'),
+    setConfig: (patch: Partial<WorkspaceConfig>): Promise<WorkspaceConfig> =>
+      ipcRenderer.invoke('workspace:setConfig', patch),
+    onConfigChanged: (cb: (config: WorkspaceConfig) => void): (() => void) => {
+      const handler = (_e: unknown, config: WorkspaceConfig) => cb(config)
+      ipcRenderer.on('workspace:config-changed', handler)
+      return () => ipcRenderer.removeListener('workspace:config-changed', handler)
+    }
+  },
+
+  notes: {
+    read: (relPath: string): Promise<{ ok: boolean; doc?: NoteDoc; error?: string }> =>
+      ipcRenderer.invoke('notes:read', relPath),
+    write: (relPath: string, content: string): Promise<NoteMutationResult> =>
+      ipcRenderer.invoke('notes:write', relPath, content),
+    createNote: (parentRel: string, name: string): Promise<NoteMutationResult> =>
+      ipcRenderer.invoke('notes:createNote', parentRel, name),
+    createFolder: (parentRel: string, name: string): Promise<NoteMutationResult> =>
+      ipcRenderer.invoke('notes:createFolder', parentRel, name),
+    rename: (relPath: string, name: string): Promise<NoteMutationResult> =>
+      ipcRenderer.invoke('notes:rename', relPath, name),
+    move: (relPath: string, targetDirRel: string): Promise<NoteMutationResult> =>
+      ipcRenderer.invoke('notes:move', relPath, targetDirRel),
+    trash: (relPath: string): Promise<NoteMutationResult> =>
+      ipcRenderer.invoke('notes:trash', relPath),
+    saveImage: (
+      noteRel: string,
+      fileName: string,
+      data: string
+    ): Promise<{ ok: boolean; relPath?: string; error?: string }> =>
+      ipcRenderer.invoke('notes:saveImage', noteRel, fileName, data),
+    reveal: (relPath: string): Promise<void> => ipcRenderer.invoke('notes:reveal', relPath),
+    /** 用系统默认程序打开工作区内的文件（未知类型的只读文件用） */
+    openPath: (relPath: string): Promise<NoteMutationResult> =>
+      ipcRenderer.invoke('notes:openPath', relPath),
+    /** 把笔记里写的资源地址解析成真实工作区相对路径，找不到返回 null */
+    resolveAsset: (noteRel: string, target: string): Promise<string | null> =>
+      ipcRenderer.invoke('notes:resolveAsset', noteRel, target),
+    /** 导出 PDF：把渲染好的独立 HTML 交给主进程打印，返回保存路径 */
+    exportPdf: (
+      title: string,
+      html: string
+    ): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }> =>
+      ipcRenderer.invoke('notes:exportPdf', title, html),
+
+    /** 外部编辑器 / AI 改动后由主进程广播 */
+    onExternalChange: (cb: (change: ExternalNoteChange) => void): (() => void) => {
+      const handler = (_e: unknown, change: ExternalNoteChange) => cb(change)
+      ipcRenderer.on('notes:external-change', handler)
+      return () => ipcRenderer.removeListener('notes:external-change', handler)
+    }
+  },
+
+  search: {
+    /** 工作区全文搜索：中文按二元组切词，返回命中片段与行号 */
+    query: (query: string, limit?: number): Promise<SearchHit[]> =>
+      ipcRenderer.invoke('search:query', query, limit),
+    /** 反向链接：哪些笔记写了 [[title]] */
+    backlinks: (title: string): Promise<SearchHit[]> =>
+      ipcRenderer.invoke('search:backlinks', title)
+  },
+
   app: {
-    quit: (): Promise<void> => ipcRenderer.invoke('app:quit')
+    quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),
+    /** 打开外部链接（仅 http/https，主进程会再校验一次） */
+    openExternal: (url: string): Promise<void> => ipcRenderer.invoke('app:openExternal', url)
   }
 }
 

@@ -1,0 +1,415 @@
+import { reactive } from 'vue'
+import type { EditorState } from '@codemirror/state'
+import type { WorkspaceNode } from '../../../shared/types'
+import { workspace } from '../composables/useWorkspace'
+import { normalizeKey, slugify } from '../editor/slug'
+
+/** 打开中的标签页 */
+export interface NoteTab {
+  relPath: string
+  title: string
+  dirty: boolean
+  /** note=可编辑笔记；file=只读文件（PDF、图片），不参与保存/大纲/草稿 */
+  kind: 'note' | 'file'
+}
+
+/** 大纲条目：slug/key 由标题文字算出，用来匹配手写目录里的锚点 */
+export interface OutlineItem {
+  level: number
+  text: string
+  line: number
+  slug: string
+  key: string
+}
+
+/** 文档缓存：text 是当前内容，savedText 是最后一次落盘内容 */
+interface DocEntry {
+  text: string
+  savedText: string
+}
+
+export const notes = reactive({
+  tabs: [] as NoteTab[],
+  active: null as string | null,
+  selected: null as string | null,
+  /** 实时预览 / 源码，两种都可编辑 */
+  mode: 'live' as 'live' | 'source' | 'split',
+  saveState: 'saved' as 'saved' | 'dirty' | 'saving',
+  outline: [] as OutlineItem[],
+  /** 检测到比磁盘新的崩溃草稿 */
+  draft: null as { relPath: string; text: string } | null,
+  loading: false,
+  error: '',
+  /** 由外部（草稿恢复 / 外部改动）替换正文时自增，编辑器据此重设内容 */
+  textVersion: 0
+})
+
+const docs = new Map<string, DocEntry>()
+
+/** 每个标签的 EditorState，切标签时保留撤销历史（编辑器组件读写） */
+export const editorStates = new Map<string, EditorState>()
+
+const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
+let draftTimer: ReturnType<typeof setTimeout> | null = null
+
+export function titleOf(relPath: string): string {
+  const name = relPath.split('/').pop() ?? relPath
+  return name.replace(/\.md$/i, '')
+}
+
+export function parentOf(relPath: string): string {
+  const i = relPath.lastIndexOf('/')
+  return i === -1 ? '' : relPath.slice(0, i)
+}
+
+export function getText(relPath: string): string {
+  return docs.get(relPath)?.text ?? ''
+}
+
+/** 在工作区树里找节点 */
+export function findNode(nodes: WorkspaceNode[], relPath: string): WorkspaceNode | null {
+  for (const node of nodes) {
+    if (node.relPath === relPath) return node
+    if (node.type === 'dir') {
+      const hit = findNode(node.children ?? [], relPath)
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
+/** 新建笔记时的父目录：选中文件夹用自身，选中文件用其所在目录 */
+export function targetParent(): string {
+  if (!notes.selected) return ''
+  const node = findNode(workspace.tree, notes.selected)
+  if (!node) return ''
+  return node.type === 'dir' ? node.relPath : parentOf(node.relPath)
+}
+
+function draftKey(relPath: string): string {
+  return `orbit:draft:${workspace.root ?? ''}:${relPath}`
+}
+
+function readDraft(relPath: string): { text: string; ts: number } | null {
+  try {
+    const raw = localStorage.getItem(draftKey(relPath))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { text?: unknown; ts?: unknown }
+    if (typeof parsed.text !== 'string') return null
+    return { text: parsed.text, ts: typeof parsed.ts === 'number' ? parsed.ts : 0 }
+  } catch {
+    return null
+  }
+}
+
+export function clearDraft(relPath: string): void {
+  localStorage.removeItem(draftKey(relPath))
+}
+
+/** 草稿节流写入：崩溃最多丢最后半秒的输入（B04） */
+function writeDraftSoon(relPath: string): void {
+  if (draftTimer) return
+  draftTimer = setTimeout(() => {
+    draftTimer = null
+    const text2 = getText(relPath)
+    try {
+      localStorage.setItem(draftKey(relPath), JSON.stringify({ text: text2, ts: Date.now() }))
+    } catch {
+      // localStorage 满了就放弃草稿，不打断编辑
+    }
+  }, 400)
+}
+
+function parseOutline(text: string): OutlineItem[] {
+  const out: OutlineItem[] = []
+  const lines = text.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(#{1,6})\s+(.*)$/.exec(lines[i])
+    if (!m) continue
+    const title = m[2].trim()
+    // 锚点只认文字：标题里的 **、`、链接语法都要去掉再算 slug
+    const plain = title
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`~]/g, '')
+    out.push({
+      level: m[1].length,
+      text: title,
+      line: i + 1,
+      slug: slugify(plain),
+      key: normalizeKey(plain)
+    })
+  }
+  return out
+}
+
+/** 打开笔记：已在标签里就切过去，否则读盘建标签 */
+export async function openNote(relPath: string): Promise<void> {
+  const existing = notes.tabs.find((t) => t.relPath === relPath)
+  if (existing) {
+    notes.active = relPath
+    notes.outline = parseOutline(getText(relPath))
+    return
+  }
+
+  notes.loading = true
+  notes.error = ''
+  try {
+    const res = await window.orbit.notes.read(relPath)
+    if (!res.ok || !res.doc) {
+      notes.error = res.error || '打不开这个文件'
+      return
+    }
+
+    docs.set(relPath, { text: res.doc.content, savedText: res.doc.content })
+    notes.tabs.push({ relPath, title: titleOf(relPath), dirty: false, kind: 'note' })
+    notes.active = relPath
+    notes.outline = parseOutline(res.doc.content)
+    notes.saveState = 'saved'
+
+    // 草稿与磁盘不同才提示恢复，避免每次打开都弹一次
+    const draft = readDraft(relPath)
+    if (draft && draft.text !== res.doc.content) {
+      notes.draft = { relPath, text: draft.text }
+    } else {
+      clearDraft(relPath)
+      notes.draft = null
+    }
+  } finally {
+    notes.loading = false
+  }
+}
+
+export function setActive(relPath: string): void {
+  notes.active = relPath
+  notes.selected = relPath
+  notes.outline = parseOutline(getText(relPath))
+}
+
+/** 当前标签是笔记还是只读文件（界面据此决定显示编辑器还是文件查看器） */
+export function tabKindOf(relPath: string | null): 'note' | 'file' {
+  if (!relPath) return 'note'
+  return notes.tabs.find((t) => t.relPath === relPath)?.kind ?? 'note'
+}
+
+/**
+ * 打开只读文件标签（PDF / 图片）。
+ * 参数 relPath：工作区相对路径。
+ * 只登记标签，不读正文、不进 docs，所以不参与自动保存、草稿与大纲。
+ */
+export function openFile(relPath: string): void {
+  const existing = notes.tabs.find((t) => t.relPath === relPath)
+  notes.selected = relPath
+  notes.outline = []
+  if (existing) {
+    notes.active = relPath
+    return
+  }
+  notes.tabs.push({ relPath, title: titleOf(relPath), dirty: false, kind: 'file' })
+  notes.active = relPath
+  notes.saveState = 'saved'
+}
+
+/** 关闭标签：先落盘再移除 */
+export async function closeTab(relPath: string): Promise<void> {
+  await saveNow(relPath)
+  const index = notes.tabs.findIndex((t) => t.relPath === relPath)
+  if (index === -1) return
+  notes.tabs.splice(index, 1)
+  docs.delete(relPath)
+  editorStates.delete(relPath)
+  clearDraft(relPath)
+  if (notes.active === relPath) {
+    const next = notes.tabs[index] ?? notes.tabs[index - 1] ?? null
+    notes.active = next?.relPath ?? null
+    notes.outline = next ? parseOutline(getText(next.relPath)) : []
+  }
+  if (!notes.active) notes.saveState = 'saved'
+}
+
+/** 编辑器每次修改都走这里：更新内容、脏标记、调度自动保存 */
+export function applyLocalChange(relPath: string, text: string): void {
+  const doc = docs.get(relPath)
+  if (!doc) return
+  doc.text = text
+  const tab = notes.tabs.find((t) => t.relPath === relPath)
+  if (tab) tab.dirty = text !== doc.savedText
+  notes.saveState = 'dirty'
+  notes.outline = parseOutline(text)
+  writeDraftSoon(relPath)
+  scheduleSave(relPath)
+}
+
+/** 用新的正文替换（草稿恢复 / 外部改动），不写草稿 */
+export function replaceText(relPath: string, text: string, asSaved: boolean): void {
+  const doc = docs.get(relPath)
+  if (!doc) return
+  doc.text = text
+  if (asSaved) doc.savedText = text
+  const tab = notes.tabs.find((t) => t.relPath === relPath)
+  if (tab) tab.dirty = text !== doc.savedText
+  notes.textVersion += 1
+  notes.outline = parseOutline(text)
+}
+
+export function restoreDraft(): void {
+  if (!notes.draft) return
+  const { relPath, text } = notes.draft
+  replaceText(relPath, text, false)
+  clearDraft(relPath)
+  notes.draft = null
+  notes.saveState = 'dirty'
+  scheduleSave(relPath)
+}
+
+export function discardDraft(): void {
+  if (!notes.draft) return
+  clearDraft(notes.draft.relPath)
+  notes.draft = null
+}
+
+function scheduleSave(relPath: string): void {
+  const old = saveTimers.get(relPath)
+  if (old) clearTimeout(old)
+  const delay = Math.max(1, workspace.config.autosaveDelaySec) * 1000
+  saveTimers.set(
+    relPath,
+    setTimeout(() => {
+      saveTimers.delete(relPath)
+      void saveNow(relPath)
+    }, delay)
+  )
+}
+
+/** 立即落盘；保存过程中又有输入的话保持脏状态 */
+export async function saveNow(relPath: string): Promise<void> {
+  const pending = saveTimers.get(relPath)
+  if (pending) {
+    clearTimeout(pending)
+    saveTimers.delete(relPath)
+  }
+  const doc = docs.get(relPath)
+  if (!doc || doc.text === doc.savedText) {
+    const tab = notes.tabs.find((t) => t.relPath === relPath)
+    if (tab) tab.dirty = false
+    notes.saveState = 'saved'
+    return
+  }
+
+  notes.saveState = 'saving'
+  const snapshot = doc.text
+  const res = await window.orbit.notes.write(relPath, snapshot)
+  if (!res.ok) {
+    notes.error = res.error || '保存失败'
+    notes.saveState = 'dirty'
+    return
+  }
+
+  doc.savedText = snapshot
+  // 写盘期间可能又有输入：只有内容仍与快照一致才算干净
+  const tab = notes.tabs.find((t) => t.relPath === relPath)
+  const stillClean = doc.text === snapshot
+  if (tab) tab.dirty = !stillClean
+  notes.saveState = stillClean ? 'saved' : 'dirty'
+  if (stillClean) clearDraft(relPath)
+}
+
+export async function saveActiveNow(): Promise<void> {
+  if (notes.active) await saveNow(notes.active)
+}
+
+/* ---------------- 文件树操作 ---------------- */
+
+export async function createNote(parentRel: string, name: string): Promise<boolean> {
+  notes.error = ''
+  const res = await window.orbit.notes.createNote(parentRel, name)
+  if (!res.ok || !res.relPath) {
+    notes.error = res.error || '新建失败'
+    return false
+  }
+  await openNote(res.relPath)
+  return true
+}
+
+export async function createFolder(parentRel: string, name: string): Promise<boolean> {
+  notes.error = ''
+  const res = await window.orbit.notes.createFolder(parentRel, name)
+  if (!res.ok) {
+    notes.error = res.error || '新建失败'
+    return false
+  }
+  return true
+}
+
+/** 重命名后把标签与缓存迁到新路径，编辑中的内容不丢 */
+export async function renameNode(relPath: string, name: string): Promise<boolean> {
+  notes.error = ''
+  const res = await window.orbit.notes.rename(relPath, name)
+  if (!res.ok || !res.relPath) {
+    notes.error = res.error || '重命名失败'
+    return false
+  }
+  if (res.relPath !== relPath) remapPath(relPath, res.relPath)
+  return true
+}
+
+export async function moveNode(relPath: string, targetDirRel: string): Promise<boolean> {
+  notes.error = ''
+  const res = await window.orbit.notes.move(relPath, targetDirRel)
+  if (!res.ok || !res.relPath) {
+    notes.error = res.error || '移动失败'
+    return false
+  }
+  if (res.relPath !== relPath) remapPath(relPath, res.relPath)
+  return true
+}
+
+/** 删除：先关标签，再移到回收目录 */
+export async function trashNode(relPath: string): Promise<boolean> {
+  notes.error = ''
+  const tab = notes.tabs.find((t) => t.relPath === relPath)
+  if (tab) await closeTab(relPath)
+
+  const res = await window.orbit.notes.trash(relPath)
+  if (!res.ok) {
+    notes.error = res.error || '删除失败'
+    return false
+  }
+  if (notes.selected === relPath) notes.selected = null
+  return true
+}
+
+function remapPath(oldRel: string, newRel: string): void {
+  const doc = docs.get(oldRel)
+  if (doc) {
+    docs.delete(oldRel)
+    docs.set(newRel, doc)
+  }
+  const state = editorStates.get(oldRel)
+  if (state) {
+    editorStates.delete(oldRel)
+    editorStates.set(newRel, state)
+  }
+  const tab = notes.tabs.find((t) => t.relPath === oldRel)
+  if (tab) {
+    tab.relPath = newRel
+    tab.title = titleOf(newRel)
+  }
+  if (notes.active === oldRel) notes.active = newRel
+  if (notes.selected === oldRel) notes.selected = newRel
+}
+
+/** 工作区切换时清空笔记相关状态 */
+export function resetNotes(): void {
+  for (const timer of saveTimers.values()) clearTimeout(timer)
+  saveTimers.clear()
+  notes.tabs = []
+  notes.active = null
+  notes.selected = null
+  notes.draft = null
+  notes.outline = []
+  notes.error = ''
+  notes.saveState = 'saved'
+  docs.clear()
+  editorStates.clear()
+}

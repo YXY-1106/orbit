@@ -2,13 +2,33 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 // 只取类型，编译后会被擦除，不会把 electron 打进渲染包
 import type { AppSettings, CloseBehavior } from '../../../preload'
+import Select from '../components/Select.vue'
+import { setAutosaveDelay, workspace } from '../composables/useWorkspace'
 
 /**
  * M1 先接入「通用」组里真正生效的两项：关闭行为、侧栏默认状态。
  * 其余设置项要等对应功能落地（编辑器在 M3、文件在 M2），暂时只列出来。
  */
-const settings = ref<AppSettings>({ closeBehavior: 'minimize', sidebarCollapsed: false })
+const settings = ref<AppSettings>({
+  closeBehavior: 'minimize',
+  sidebarCollapsed: false,
+  sidebarWidth: 240,
+  noteTreeWidth: 262,
+  noteOutlineWidth: 200,
+  recentWorkspaces: [],
+  lastWorkspace: null,
+  skipWorkspacePrompt: false,
+  defaultWorkspaceDir: ''
+})
 const configPath = ref('')
+
+// TEMP 验证用：下拉组件临时演示数据
+const demo = ref('b')
+const demoOpts = [
+  { value: 'a', label: '恢复上次打开的页面' },
+  { value: 'b', label: '工作台' },
+  { value: 'c', label: '深色（未支持）', disabled: true }
+]
 
 let offChanged: (() => void) | null = null
 
@@ -26,6 +46,24 @@ onUnmounted(() => {
 
 async function setCloseBehavior(value: CloseBehavior) {
   settings.value = await window.orbit.settings.set({ closeBehavior: value })
+}
+
+/**
+ * 选择默认工作区位置。新建工作区和「打开文件夹」对话框都从这里起步，
+ * 属于应用级设置，跟着这台电脑走。
+ */
+async function pickDefaultDir() {
+  const dir = await window.orbit.workspace.pickDirectory()
+  if (!dir) return
+  settings.value = await window.orbit.settings.set({ defaultWorkspaceDir: dir })
+}
+
+/** 自动保存延迟：单位秒，范围 1–30，立即写进工作区的 .orbit/config.json */
+async function changeAutosave(delta: number) {
+  if (!workspace.root) return
+  const next = Math.min(30, Math.max(1, workspace.config.autosaveDelaySec + delta))
+  if (next === workspace.config.autosaveDelaySec) return
+  await setAutosaveDelay(next)
 }
 
 /** 模板里拿不到 window，退出必须包一层函数 */
@@ -89,11 +127,57 @@ const groups = [
 
       <div class="srow">
         <div class="sk">
+          默认工作区位置
+          <div class="sd">新建工作区与「打开文件夹」从这里起步</div>
+        </div>
+        <div class="sv grow">
+          <div class="pathbox">{{ settings.defaultWorkspaceDir || '读取中…' }}</div>
+          <button class="sbtn" @click="pickDefaultDir">选择文件夹</button>
+        </div>
+      </div>
+
+      <div class="srow">
+        <div class="sk">
           设置文件位置
           <div class="sd">应用级设置，不随工作区变化</div>
         </div>
         <div class="sv grow">
           <div class="pathbox">{{ configPath || '读取中…' }}</div>
+        </div>
+      </div>
+      <div class="srow">
+        <div class="sk">
+          下拉演示
+          <div class="sd">临时验证用，验证后删除</div>
+        </div>
+        <div class="sv">
+          <Select v-model="demo" :options="demoOpts" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 本工作区 -->
+    <div class="sec-title">本工作区</div>
+
+    <div class="card mb">
+      <div class="srow">
+        <div class="sk">
+          自动保存延迟
+          <div class="sd">停止输入后多久落盘，单位秒；存于 .orbit/config.json</div>
+        </div>
+        <div class="sv">
+          <div class="stepper" :class="{ disabled: !workspace.root }">
+            <button :disabled="!workspace.root" @click="changeAutosave(-1)">−</button>
+            <span class="val">{{ workspace.config.autosaveDelaySec }}</span>
+            <button :disabled="!workspace.root" @click="changeAutosave(1)">+</button>
+          </div>
+          <span class="unit">秒</span>
+        </div>
+      </div>
+      <div v-if="!workspace.root" class="srow">
+        <div class="sk">提示</div>
+        <div class="sv">
+          <span class="hint">打开一个工作区后，这里才会显示该工作区的编辑器设置。</span>
         </div>
       </div>
     </div>
@@ -159,6 +243,52 @@ const groups = [
   margin-left: 0;
   flex: 1;
   min-width: 0;
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  height: 32px;
+}
+
+.stepper button {
+  width: 30px;
+  height: 100%;
+  border: none;
+  background: var(--paper);
+  color: var(--ink-3);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.stepper button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.stepper button:disabled {
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.stepper .val {
+  width: 44px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.stepper.disabled {
+  opacity: 0.6;
+}
+
+.unit {
+  font-size: 12px;
+  color: var(--ink-3);
 }
 
 .seg {

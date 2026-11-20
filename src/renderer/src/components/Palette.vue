@@ -1,0 +1,257 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { SearchHit } from '../../../shared/types'
+
+/**
+ * 通用命令面板：
+ * - search：全文搜索（主进程索引，中文二元组）
+ * - quick：Ctrl+O 快速切换，按文件名模糊匹配
+ */
+const props = defineProps<{
+  mode: 'search' | 'quick'
+  /** 快速切换用的笔记列表 */
+  notes: { relPath: string; title: string }[]
+  /** 打开时预填的关键词（点标签 #xx 时带过来），预填后 watch 会自动触发查询 */
+  initialQuery?: string
+}>()
+
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'open', relPath: string, line?: number): void
+}>()
+
+const keyword = ref('')
+const results = ref<SearchHit[]>([])
+const active = ref(0)
+const inputEl = ref<HTMLInputElement | null>(null)
+let timer: ReturnType<typeof setTimeout> | null = null
+
+const placeholder = computed(() =>
+  props.mode === 'search' ? '搜索正文…（Ctrl+Shift+F）' : '输入笔记名…（Ctrl+O）'
+)
+
+/** 子序列匹配：每个字符按顺序出现即可命中，用于快速切换 */
+function fuzzyScore(title: string, query: string): number {
+  const t = title.toLowerCase()
+  const q = query.toLowerCase()
+  const direct = t.indexOf(q)
+  if (direct >= 0) return direct
+  let ti = 0
+  for (const ch of q) {
+    ti = t.indexOf(ch, ti)
+    if (ti === -1) return -1
+    ti += 1
+  }
+  return 50
+}
+
+function updateQuick(): void {
+  const q = keyword.value.trim()
+  if (!q) {
+    results.value = props.notes.slice(0, 30).map((n) => ({
+      relPath: n.relPath,
+      title: n.title,
+      snippet: '',
+      line: 1
+    }))
+    active.value = 0
+    return
+  }
+  const scored = props.notes
+    .map((n) => ({ n, score: fuzzyScore(n.title, q) }))
+    .filter((x) => x.score >= 0)
+    .sort((a, b) => a.score - b.score)
+    .slice(0, 30)
+  results.value = scored.map((x) => ({ relPath: x.n.relPath, title: x.n.title, snippet: '', line: 1 }))
+  active.value = 0
+}
+
+async function updateSearch(): Promise<void> {
+  const q = keyword.value.trim()
+  if (!q) {
+    results.value = []
+    return
+  }
+  results.value = await window.orbit.search.query(q, 30)
+  active.value = 0
+}
+
+function schedule(): void {
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(() => {
+    timer = null
+    if (props.mode === 'quick') updateQuick()
+    else void updateSearch()
+  }, 140)
+}
+
+function move(delta: number): void {
+  if (!results.value.length) return
+  active.value = (active.value + delta + results.value.length) % results.value.length
+}
+
+function openCurrent(): void {
+  const hit = results.value[active.value]
+  if (!hit) return
+  emit('open', hit.relPath, hit.line > 1 ? hit.line : undefined)
+}
+
+function openAt(index: number): void {
+  const hit = results.value[index]
+  if (hit) emit('open', hit.relPath, hit.line > 1 ? hit.line : undefined)
+}
+
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    emit('close')
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    move(1)
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    move(-1)
+  } else if (e.key === 'Enter') {
+    e.preventDefault()
+    openCurrent()
+  }
+}
+
+onMounted(async () => {
+  // 预填关键词：watch(keyword) 会走正常的防抖查询流程，这里只负责赋值
+  if (props.initialQuery) keyword.value = props.initialQuery
+  else if (props.mode === 'quick') updateQuick()
+  await nextTick()
+  inputEl.value?.focus()
+})
+
+onBeforeUnmount(() => {
+  if (timer) clearTimeout(timer)
+})
+
+watch(keyword, schedule)
+</script>
+
+<template>
+  <div class="palette-mask" @click.self="emit('close')">
+    <div class="palette" @keydown="onKeydown">
+      <input
+        ref="inputEl"
+        v-model="keyword"
+        class="palette-input"
+        :placeholder="placeholder"
+        spellcheck="false"
+      />
+
+      <div class="palette-list">
+        <button
+          v-for="(hit, i) in results"
+          :key="`${hit.relPath}-${i}`"
+          class="hit"
+          :class="{ on: i === active }"
+          @click="openAt(i)"
+          @mouseenter="active = i"
+        >
+          <span class="hit-title">{{ hit.title }}</span>
+          <span v-if="mode === 'search'" class="hit-snippet">{{ hit.snippet }}</span>
+          <span class="hit-path">{{ hit.relPath }}</span>
+        </button>
+        <div v-if="!results.length" class="palette-empty">
+          {{ keyword.trim() ? '没有匹配结果' : mode === 'search' ? '输入关键词搜索正文' : '输入笔记名快速切换' }}
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.palette-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 280;
+  background: rgba(10, 15, 22, 0.22);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 72px 24px;
+}
+
+.palette {
+  width: 580px;
+  max-width: 100%;
+  max-height: 70%;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgba(10, 15, 22, 0.22);
+  overflow: hidden;
+}
+
+.palette-input {
+  height: 48px;
+  border: none;
+  border-bottom: 1px solid var(--line-soft);
+  padding: 0 18px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
+}
+
+.palette-input::placeholder {
+  color: var(--ink-4);
+}
+
+.palette-list {
+  flex: 1;
+  overflow: auto;
+  padding: 6px;
+}
+
+.hit {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hit.on {
+  background: var(--active);
+}
+
+.hit-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.hit-snippet {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hit-path {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-4);
+}
+
+.palette-empty {
+  padding: 26px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+</style>

@@ -1,6 +1,21 @@
 <script setup lang="ts">
-defineProps<{ maximized: boolean }>()
-defineEmits<{ (e: 'toggle-sidebar'): void }>()
+import WorkspaceSwitcher from './WorkspaceSwitcher.vue'
+import type { RecentWorkspace } from '../../../shared/types'
+
+defineProps<{
+  maximized: boolean
+  workspaceName: string | null
+  workspaceRoot: string | null
+  recentWorkspaces: RecentWorkspace[]
+}>()
+
+const emit = defineEmits<{
+  (e: 'toggle-sidebar'): void
+  (e: 'switch-workspace'): void
+  (e: 'create-workspace'): void
+  (e: 'open-recent', path: string): void
+  (e: 'open-in-explorer'): void
+}>()
 
 function minimize() {
   window.orbit.window.minimize()
@@ -13,11 +28,21 @@ async function toggleMaximize() {
 function close() {
   window.orbit.window.close()
 }
+
+/** 模板里转发子组件的选中项，避免在模板写隐式 any 的箭头函数 */
+function forwardRecent(path: string) {
+  emit('open-recent', path)
+}
 </script>
 
 <template>
   <header class="titlebar">
-    <button class="icon-btn" title="收起 / 展开侧栏" @click="$emit('toggle-sidebar')">
+    <button
+      class="icon-btn"
+      data-tip="收起 / 展开侧栏"
+      aria-label="收起 / 展开侧栏"
+      @click="$emit('toggle-sidebar')"
+    >
       <!-- 侧栏图标：矩形 + 左侧竖线 -->
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
         <rect
@@ -42,16 +67,33 @@ function close() {
     </button>
 
     <span class="brand">Orbit</span>
+
+    <!-- 工作区入口：文件夹名 + 下拉切换 -->
+    <WorkspaceSwitcher
+      :name="workspaceName"
+      :root="workspaceRoot"
+      :recent="recentWorkspaces"
+      @switch="$emit('switch-workspace')"
+      @create="$emit('create-workspace')"
+      @open-recent="forwardRecent"
+      @open-in-explorer="$emit('open-in-explorer')"
+    />
+
     <span class="spacer" />
 
     <div class="controls">
-      <button class="win-btn" title="最小化" @click="minimize">
+      <button class="win-btn" data-tip="最小化" aria-label="最小化" @click="minimize">
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
           <line x1="2.4" y1="6" x2="9.6" y2="6" stroke="currentColor" stroke-width="1.2" />
         </svg>
       </button>
 
-      <button class="win-btn" :title="maximized ? '向下还原' : '最大化'" @click="toggleMaximize">
+      <button
+        class="win-btn"
+        :data-tip="maximized ? '向下还原' : '最大化'"
+        :aria-label="maximized ? '向下还原' : '最大化'"
+        @click="toggleMaximize"
+      >
         <!-- 已最大化时显示"还原"图标：两个错开的方框 -->
         <svg v-if="maximized" width="12" height="12" viewBox="0 0 12 12" fill="none">
           <rect
@@ -84,7 +126,7 @@ function close() {
         </svg>
       </button>
 
-      <button class="win-btn close" title="关闭" @click="close">
+      <button class="win-btn close" data-tip="关闭" aria-label="关闭" @click="close">
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
           <path
             d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"

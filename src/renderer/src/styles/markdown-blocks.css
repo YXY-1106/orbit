@@ -1,0 +1,167 @@
+/* ============================================================
+   Markdown 块级样式
+   实时预览（CM6 widget 直接生成 DOM）与分屏阅读（markdown-it 渲染的 HTML）
+   输出同一套 class，样式只在这里写一次。
+   写两份是上一轮"块级 HTML / 代码块样式不一致"的根因：widget 用编辑器主题里的
+   一套，阅读模式用组件 scoped 的另一套，数值稍有差别就露馅。
+   ============================================================ */
+
+/* ---------- 代码块 ---------- */
+.md-code-wrap {
+  position: relative;
+  margin: 12px 0;
+}
+
+.md-code {
+  margin: 0;
+  padding: 12px 14px;
+  background: #f7f8fa;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink);
+}
+
+.md-code code {
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+.md-copy {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+
+.md-code-wrap:hover .md-copy {
+  opacity: 1;
+}
+
+/* ---------- 内嵌 HTML 块：不额外加壳，让用户自己的样式生效 ---------- */
+.md-html-block {
+  margin: 12px 0;
+}
+
+/* ---------- Mermaid ---------- */
+.md-mermaid {
+  margin: 14px 0;
+  text-align: center;
+  overflow-x: auto;
+}
+
+.md-mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.md-mermaid-error {
+  padding: 8px 12px;
+  border: 1px dashed var(--ink-4);
+  border-radius: 6px;
+  color: var(--ink-3);
+  font-size: 12px;
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+/* ---------- 公式 ---------- */
+.md-math-block {
+  margin: 12px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.md-math-error {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+}
+
+/* ---------- Callout（阅读模式使用；实时预览按行套色块，见编辑器主题） ---------- */
+.md-callout {
+  margin: 14px 0;
+  padding: 10px 14px;
+  border-left: 3px solid #6b9bd2;
+  background: #f2f7fc;
+  border-radius: 0 6px 6px 0;
+}
+
+.md-callout-tip,
+.md-callout-success {
+  border-left-color: #4f9c72;
+  background: #f1f9f4;
+}
+
+.md-callout-warning,
+.md-callout-caution {
+  border-left-color: #d8a53a;
+  background: #fdf8ec;
+}
+
+.md-callout-danger,
+.md-callout-error,
+.md-callout-bug {
+  border-left-color: #cf6b6b;
+  background: #fdf1f1;
+}
+
+.md-callout blockquote {
+  margin: 0;
+  padding: 0;
+  border: none;
+  color: inherit;
+}
+
+/* ---------- 标签 ---------- */
+.md-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.md-tag:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+/* ---------- 脚注 / 任务列表（阅读模式） ---------- */
+.footnotes {
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.task-list-item {
+  list-style: none;
+  margin-left: -18px;
+}
+
+.task-list-item input {
+  margin-right: 6px;
+}

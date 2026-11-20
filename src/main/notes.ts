@@ -1,0 +1,368 @@
+import { promises as fs } from 'fs'
+import { tmpdir } from 'os'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'path'
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { atomicWriteFile } from '../core/fs/atomicWrite'
+import { newNoteContent } from '../core/doc/note'
+import { getSessionRoot } from './session'
+import { rememberWrite } from './writeTrack'
+import { resolveAssetRel } from './assets'
+import type { NoteDoc, NoteMutationResult } from '../shared/types'
+
+/** 这些目录不参与笔记操作，既是扫描忽略项也是写入禁区 */
+const IGNORED = new Set(['.orbit', '.git', 'node_modules'])
+
+/**
+ * 把工作区相对路径转成绝对路径。
+ * 所有文件 IPC 都先过这里：拒绝绝对路径、`..` 与保留目录，防止越界读写。
+ */
+function relToAbs(rel: string): string {
+  const root = getSessionRoot()
+  const clean = String(rel ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+
+  if (!clean || clean.includes('..') || /^[a-zA-Z]:/.test(clean)) {
+    throw new Error('无效路径')
+  }
+
+  const abs = resolve(root, clean)
+  if (abs !== root && !abs.startsWith(root + sep)) throw new Error('路径越界')
+
+  const first = clean.split('/')[0]
+  if (IGNORED.has(first)) throw new Error('该位置不可编辑')
+
+  return abs
+}
+
+/** 绝对路径转回统一用 / 分隔的工作区相对路径 */
+function toRel(abs: string): string {
+  return relative(getSessionRoot(), abs).split(sep).join('/')
+}
+
+/** 去掉文件名里的 Windows 非法字符与路径分隔符 */
+function sanitizeName(raw: string): string {
+  const name = String(raw ?? '').trim().replace(/[\\/:*?"<>|]/g, '_')
+  if (!name || name === '.' || name === '..') throw new Error('名称不能为空')
+  return name
+}
+
+/** 新建笔记一律补 .md 后缀 */
+function ensureMd(name: string): string {
+  return extname(name).toLowerCase() === '.md' ? name : `${name}.md`
+}
+
+function fail(err: unknown): NoteMutationResult {
+  return { ok: false, error: err instanceof Error ? err.message : String(err) }
+}
+
+async function exists(abs: string): Promise<boolean> {
+  return fs
+    .stat(abs)
+    .then(() => true)
+    .catch(() => false)
+}
+
+function joinRel(parentRel: string, name: string): string {
+  const parent = String(parentRel ?? '').replace(/^\/+|\/+$/g, '')
+  return parent ? `${parent}/${name}` : name
+}
+
+async function readNote(rel: string): Promise<NoteDoc> {
+  const abs = relToAbs(rel)
+  const [content, stat] = await Promise.all([fs.readFile(abs, 'utf8'), fs.stat(abs)])
+  return { relPath: rel, content, mtimeMs: stat.mtimeMs }
+}
+
+async function writeNote(rel: string, content: string): Promise<NoteMutationResult> {
+  const abs = relToAbs(rel)
+  await atomicWriteFile(abs, content)
+  // 登记本次写入，watcher 收到事件时据此丢弃回环
+  rememberWrite(abs, content)
+  return { ok: true, relPath: rel }
+}
+
+async function createNote(parentRel: string, nameRaw: string): Promise<NoteMutationResult> {
+  const name = ensureMd(sanitizeName(nameRaw))
+  const rel = joinRel(parentRel, name)
+  const abs = relToAbs(rel)
+  if (await exists(abs)) return { ok: false, error: '同名笔记已存在' }
+
+  const content = newNoteContent(basename(name, extname(name)))
+  await atomicWriteFile(abs, content)
+  rememberWrite(abs, content)
+  return { ok: true, relPath: rel, content }
+}
+
+async function createFolder(parentRel: string, nameRaw: string): Promise<NoteMutationResult> {
+  const rel = joinRel(parentRel, sanitizeName(nameRaw))
+  const abs = relToAbs(rel)
+  if (await exists(abs)) return { ok: false, error: '同名文件夹已存在' }
+  await fs.mkdir(abs, { recursive: true })
+  return { ok: true, relPath: rel }
+}
+
+/** 重命名：文件保留原扩展名，目录按原样改 */
+async function renameNote(rel: string, nameRaw: string): Promise<NoteMutationResult> {
+  const abs = relToAbs(rel)
+  const stat = await fs.stat(abs).catch(() => null)
+  if (!stat) return { ok: false, error: '文件不存在' }
+
+  let name = sanitizeName(nameRaw)
+  if (stat.isFile() && extname(name).toLowerCase() !== '.md') name = `${name}.md`
+
+  const target = join(dirname(abs), name)
+  if (target === abs) return { ok: true, relPath: rel }
+  if (await exists(target)) return { ok: false, error: '同名文件或文件夹已存在' }
+
+  await fs.rename(abs, target)
+  return { ok: true, relPath: toRel(target) }
+}
+
+async function moveNote(rel: string, targetDirRel: string): Promise<NoteMutationResult> {
+  const abs = relToAbs(rel)
+  const targetDir = relToAbs(targetDirRel || '.')
+  const stat = await fs.stat(abs).catch(() => null)
+  if (!stat) return { ok: false, error: '文件不存在' }
+  const dirStat = await fs.stat(targetDir).catch(() => null)
+  if (!dirStat?.isDirectory()) return { ok: false, error: '目标不是文件夹' }
+
+  // 不允许把文件夹拖进自己内部，否则 rename 会失败且状态混乱
+  if (stat.isDirectory() && (targetDir === abs || targetDir.startsWith(abs + sep))) {
+    return { ok: false, error: '不能移动到自身内部' }
+  }
+
+  const target = join(targetDir, basename(abs))
+  if (await exists(target)) return { ok: false, error: '目标位置已有同名文件' }
+
+  await fs.rename(abs, target)
+  return { ok: true, relPath: toRel(target) }
+}
+
+/** 删除一律移到 .orbit/trash，不做物理删除（需求 A09） */
+async function trashNote(rel: string): Promise<NoteMutationResult> {
+  const abs = relToAbs(rel)
+  if (!(await exists(abs))) return { ok: false, error: '文件不存在' }
+
+  const root = getSessionRoot()
+  const trashDir = join(root, '.orbit', 'trash')
+  await fs.mkdir(trashDir, { recursive: true })
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  let target = join(trashDir, `${stamp}-${basename(abs)}`)
+  let i = 1
+  while (await exists(target)) {
+    target = join(trashDir, `${stamp}-${i}-${basename(abs)}`)
+    i += 1
+  }
+
+  await fs.rename(abs, target)
+  return { ok: true }
+}
+
+/**
+ * 保存粘贴的图片到 assets/，返回相对笔记目录的路径。
+ * 参数 noteRel：当前笔记路径（用来算相对引用）；fileName：原始文件名；data：base64。
+ */
+async function saveImage(
+  noteRel: string,
+  fileNameRaw: string,
+  data: string
+): Promise<{ ok: boolean; relPath?: string; error?: string }> {
+  try {
+    const root = getSessionRoot()
+    const noteAbs = relToAbs(noteRel)
+    const assetsDir = join(root, 'assets')
+    await fs.mkdir(assetsDir, { recursive: true })
+
+    const stamp = new Date()
+      .toISOString()
+      .slice(0, 19)
+      .replace(/[-:T]/g, '')
+    const safe = sanitizeName(basename(fileNameRaw || 'image.png').replace(/\.[^.]+$/, '')) || 'image'
+    const ext = (extname(fileNameRaw || '') || '.png').toLowerCase()
+    let name = `${stamp}-${safe}${ext}`
+    let target = join(assetsDir, name)
+    let i = 1
+    while (await exists(target)) {
+      name = `${stamp}-${safe}-${i}${ext}`
+      target = join(assetsDir, name)
+      i += 1
+    }
+
+    await fs.writeFile(target, Buffer.from(data, 'base64'))
+    // Markdown 里用相对路径，换电脑、换工具都能显示
+    const relPath = relative(dirname(noteAbs), target).split(sep).join('/')
+    return { ok: true, relPath }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * 导出 PDF：把渲染好的独立 HTML 写进临时文件，交给隐藏窗口打印。
+ * 参数 source：发起导出的窗口（用来挂保存对话框）；title：默认文件名；html：完整文档。
+ * 隐藏窗口里同样能访问工作区资源，所以图片直接用 orbit-asset:// 就能渲染出来。
+ */
+async function exportPdf(
+  source: BrowserWindow | null,
+  titleRaw: string,
+  html: string
+): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }> {
+  const title = sanitizeName(titleRaw || '笔记').replace(/\.pdf$/i, '')
+  const options = {
+    defaultPath: `${title}.pdf`,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }]
+  }
+  const picked = source
+    ? await dialog.showSaveDialog(source, options)
+    : await dialog.showSaveDialog(options)
+  if (picked.canceled || !picked.filePath) return { ok: true, canceled: true }
+
+  const temp = join(tmpdir(), `orbit-print-${Date.now()}.html`)
+  const printer = new BrowserWindow({
+    show: false,
+    webPreferences: { sandbox: false, contextIsolation: true }
+  })
+
+  try {
+    await fs.writeFile(temp, html, 'utf8')
+    await printer.loadFile(temp)
+    // 图片是异步解码的，不等它加载完直接打印，PDF 里会是一片空白
+    await printer.webContents
+      .executeJavaScript(
+        'Promise.all([...document.images].map((img) => (img.complete ? true : new Promise((r) => { img.onload = r; img.onerror = r }))))'
+      )
+      .catch(() => undefined)
+
+    const data = await printer.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 }
+    })
+    await fs.writeFile(picked.filePath, data)
+    return { ok: true, filePath: picked.filePath }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    printer.destroy()
+    await fs.unlink(temp).catch(() => undefined)
+  }
+}
+
+/** 在系统文件管理器中定位文件 */
+async function revealNote(rel: string): Promise<void> {
+  shell.showItemInFolder(relToAbs(rel))
+}
+
+/**
+ * 用系统默认程序打开文件。
+ * 参数 rel：工作区相对路径（和别的文件操作一样先过 relToAbs 防越界）。
+ * 返回 ok=false 时 error 是系统给出的原因（例如没有关联程序）。
+ */
+async function openWithSystem(rel: string): Promise<NoteMutationResult> {
+  const abs = relToAbs(rel)
+  // shell.openPath 用空字符串表示成功，非空就是错误描述
+  const message = await shell.openPath(abs)
+  return message ? { ok: false, error: message } : { ok: true, relPath: rel }
+}
+
+/** 注册笔记相关 IPC，由主进程入口调用 */
+export function registerNotesIpc(): void {
+  ipcMain.handle('notes:read', async (_e, rel: unknown) => {
+    try {
+      return { ok: true, doc: await readNote(String(rel ?? '')) }
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:write', async (_e, rel: unknown, content: unknown) => {
+    try {
+      return await writeNote(String(rel ?? ''), String(content ?? ''))
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:createNote', async (_e, parent: unknown, name: unknown) => {
+    try {
+      return await createNote(String(parent ?? ''), String(name ?? ''))
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:createFolder', async (_e, parent: unknown, name: unknown) => {
+    try {
+      return await createFolder(String(parent ?? ''), String(name ?? ''))
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:rename', async (_e, rel: unknown, name: unknown) => {
+    try {
+      return await renameNote(String(rel ?? ''), String(name ?? ''))
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:move', async (_e, rel: unknown, targetDir: unknown) => {
+    try {
+      return await moveNote(String(rel ?? ''), String(targetDir ?? ''))
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:trash', async (_e, rel: unknown) => {
+    try {
+      return await trashNote(String(rel ?? ''))
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:saveImage', async (_e, noteRel: unknown, name: unknown, data: unknown) => {
+    return saveImage(String(noteRel ?? ''), String(name ?? ''), String(data ?? ''))
+  })
+
+  ipcMain.handle('notes:reveal', async (_e, rel: unknown) => {
+    try {
+      await revealNote(String(rel ?? ''))
+    } catch {
+      // 定位失败不影响其它操作，静默即可
+    }
+  })
+
+  ipcMain.handle('notes:openPath', async (_e, rel: unknown) => {
+    try {
+      return await openWithSystem(String(rel ?? ''))
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:exportPdf', async (e, title: unknown, html: unknown) => {
+    try {
+      return await exportPdf(
+        BrowserWindow.fromWebContents(e.sender),
+        String(title ?? '笔记'),
+        String(html ?? '')
+      )
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  // 笔记里写的资源地址 → 真实文件路径；找不到返回 null，界面据此提示
+  ipcMain.handle('notes:resolveAsset', async (_e, noteRel: unknown, target: unknown) => {
+    try {
+      return await resolveAssetRel(String(noteRel ?? ''), String(target ?? ''))
+    } catch {
+      return null
+    }
+  })
+}

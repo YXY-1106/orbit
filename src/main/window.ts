@@ -1,4 +1,4 @@
-import { BrowserWindow, shell } from 'electron'
+import { BrowserWindow, Menu, shell, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'path'
 
 /**
@@ -29,12 +29,17 @@ export function createMainWindow(): BrowserWindow {
     transparent: true,
     backgroundColor: '#00000000',
     hasShadow: false,
+    // 显式声明可缩放：透明无边框窗口必须保留 thickFrame 才能被系统调整大小
+    resizable: true,
+    thickFrame: true,
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: false,
+      // 拼写检查交给 Chromium 自带的拼写器（中文不参与，英文笔记够用）
+      spellcheck: true
     }
   })
 
@@ -45,6 +50,31 @@ export function createMainWindow(): BrowserWindow {
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
     return { action: 'deny' }
+  })
+
+  /**
+   * 拼错的单词才弹系统菜单（替换建议 / 加入词典）。
+   * 其它右键一律放行给渲染进程——文件树、笔记卡片的右键菜单在那边。
+   */
+  win.webContents.on('context-menu', (_event, params) => {
+    if (!params.misspelledWord) return
+
+    const items: MenuItemConstructorOptions[] = params.dictionarySuggestions
+      .slice(0, 6)
+      .map((word) => ({ label: word, click: () => win.webContents.replaceMisspelling(word) }))
+
+    if (items.length === 0) items.push({ label: '没有拼写建议', enabled: false })
+
+    items.push(
+      { type: 'separator' },
+      {
+        label: `加入词典：${params.misspelledWord}`,
+        click: () =>
+          win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord)
+      }
+    )
+
+    Menu.buildFromTemplate(items).popup({ window: win })
   })
 
   const devUrl = process.env['ELECTRON_RENDERER_URL']
