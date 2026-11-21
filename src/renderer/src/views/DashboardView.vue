@@ -1,71 +1,775 @@
 <script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { workspace } from '../composables/useWorkspace'
+import {
+  countdownDate,
+  daysUntil,
+  goals,
+  labelOf,
+  loadGoals,
+  noteCountUnder,
+  relativeTime,
+  setFilter,
+  sortedCountdowns
+} from '../stores/goals'
+import { notes } from '../stores/notes'
+import type { RecentNote, WorkspaceNode } from '../../../shared/types'
+
 /**
- * M1 阶段的工作台只是骨架占位。
- * 真实的「最近笔记 / 今日快览 / 快速入口」要等 M2 文件树、M3 编辑器落地后才有数据来源。
+ * 工作台（v2.0 前的内容都在这一页）：问候、今日快览、最近笔记、
+ * 目标速览、倒数日与快速开始。
+ *
+ * 数据来源：笔记用主进程扫描出的最近修改时间，目标与倒数日用 stores/goals，
+ * 数字一律现算，不写死示例值。
  */
-const milestones = [
-  { name: 'M1 工程骨架与窗口壳', state: '进行中', detail: '窗口、侧栏、视图切换' },
-  { name: 'M2 工作区与文件树', state: '待开始', detail: '选文件夹、真实目录、增删改' },
-  { name: 'M3 编辑器与自动保存', state: '待开始', detail: 'CM6、并排预览、原子写' },
-  { name: 'M4 搜索与设置', state: '待开始', detail: '中文分词、设置项、个人主页' }
-]
+const emit = defineEmits<{
+  (e: 'navigate', key: string): void
+  (e: 'open-workspace'): void
+}>()
+
+/** 最近编辑的笔记（W02，5 篇） */
+const recent = ref<RecentNote[]>([])
+
+/** 工作台自己的目标筛选（不影响目标页里的筛选） */
+const goalFilter = ref('all')
+
+let offGoals: (() => void) | null = null
+
+onMounted(() => {
+  void loadGoals()
+  void loadRecent()
+  offGoals = window.orbit.goals.onChanged(() => void loadGoals(true))
+})
+
+onUnmounted(() => {
+  offGoals?.()
+})
+
+// 换工作区后：笔记与目标都要重读
+watch(
+  () => workspace.root,
+  () => {
+    void loadGoals(true)
+    void loadRecent()
+  }
+)
+
+async function loadRecent(): Promise<void> {
+  if (!workspace.root) {
+    recent.value = []
+    return
+  }
+  try {
+    recent.value = await window.orbit.notes.recent(5)
+  } catch {
+    recent.value = []
+  }
+}
+
+/* ------------------------------------------------------------------
+   问候与统计
+   ------------------------------------------------------------------ */
+
+/** 按当前小时给问候语，避免"早上好"出现在晚上 */
+const greeting = computed(() => {
+  const h = new Date().getHours()
+  if (h < 6) return '夜深了'
+  if (h < 11) return '早上好'
+  if (h < 14) return '中午好'
+  if (h < 18) return '下午好'
+  return '晚上好'
+})
+
+/** 今天的中文日期 + 星期，展示在问候区右侧 */
+const dateText = computed(() => {
+  const d = new Date()
+  const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()]
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${week}`
+})
+
+/** 工作区里的 Markdown 笔记总数（从已扫描的文件树数，不额外读磁盘） */
+const noteTotal = computed(() => {
+  let count = 0
+  const walk = (nodes: WorkspaceNode[]): void => {
+    for (const node of nodes) {
+      if (node.type === 'file') {
+        if (/\.md$/i.test(node.name)) count += 1
+      } else {
+        walk(node.children ?? [])
+      }
+    }
+  }
+  walk(workspace.tree)
+  return count
+})
+
+/** 目标总数 */
+const goalTotal = computed(() => goals.nodes.filter((n) => n.kind === 'goal').length)
+
+/* ------------------------------------------------------------------
+   目标速览
+   ------------------------------------------------------------------ */
+
+/** 筛选条：全部 + 标记字典 */
+const filterOptions = computed(() => [
+  { id: 'all', name: '全部' },
+  ...goals.labels.map((l) => ({ id: l.id, name: l.name }))
+])
+
+/** 速览卡片：按筛选收窄后取前 4 个目标 */
+const dashGoals = computed(() => {
+  const list = goals.nodes.filter(
+    (n) =>
+      n.kind === 'goal' &&
+      (goalFilter.value === 'all' || (n.labels ?? []).includes(goalFilter.value))
+  )
+  // 有目标日期的排前面，日期近的优先
+  return list
+    .sort((a, b) => {
+      const da = daysUntil(a.exam)
+      const db = daysUntil(b.exam)
+      if (da === null && db === null) return a.name.localeCompare(b.name, 'zh-Hans-CN')
+      if (da === null) return 1
+      if (db === null) return -1
+      return da - db
+    })
+    .slice(0, 4)
+})
+
+/* ------------------------------------------------------------------
+   倒数日
+   ------------------------------------------------------------------ */
+
+/** 工作台只放最靠前的三条 */
+const dashCountdowns = computed(() => sortedCountdowns().slice(0, 3))
+
+/* ------------------------------------------------------------------
+   交互
+   ------------------------------------------------------------------ */
+
+/** 点最近笔记：切到笔记页并直接打开这一篇 */
+function openNote(relPath: string): void {
+  notes.pendingOpen = relPath
+  emit('navigate', 'notes')
+}
+
+/** 点目标卡片：切到目标页，并把这一条选中 */
+function openGoal(id: string): void {
+  goals.selectedId = id
+  setFilter('all')
+  emit('navigate', 'goals')
+}
+
+/** 倒计时文案，和倒数日页保持一致 */
+function numOf(date: string | null | undefined): { n: string; u: string } {
+  const d = daysUntil(date)
+  if (d === null) return { n: '—', u: '未设日期' }
+  if (d < 0) return { n: String(Math.abs(d)), u: '天前（已过期）' }
+  if (d === 0) return { n: '0', u: '今天' }
+  return { n: String(d), u: '天后' }
+}
+
+/** 笔记所在目录：顶层文件没有目录，显示「根目录」 */
+function dirText(dir: string): string {
+  return dir || '根目录'
+}
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
-      <h1>工作台</h1>
-      <p>v1.0 里程碑推进情况。这一页的真实内容会在 M2、M3 完成后替换。</p>
+  <div class="dash">
+    <!-- 问候 -->
+    <div class="greet">
+      <h1>
+        {{ greeting }}，<span class="who" @click="emit('navigate', 'profile')">杨长老</span>
+      </h1>
+      <div class="meta">
+        {{ dateText }}<br />
+        <template v-if="workspace.root">{{ workspace.name }} · {{ goalTotal }} 个目标</template>
+        <template v-else>还没有打开工作区</template>
+      </div>
     </div>
 
-    <div class="sec-title">v1.0 里程碑</div>
-
-    <div class="card">
-      <div v-for="m in milestones" :key="m.name" class="row-item">
-        <span class="dot" :class="{ on: m.state === '进行中' }" />
-        <span class="name">{{ m.name }}</span>
-        <span class="detail">{{ m.detail }}</span>
-        <span class="state" :class="{ on: m.state === '进行中' }">{{ m.state }}</span>
+    <!-- 今日快览 -->
+    <div class="stats">
+      <div class="stat">
+        <div class="cap">目标</div>
+        <div class="num">{{ goalTotal }}<span class="unit">个</span></div>
       </div>
+      <div class="stat">
+        <div class="cap">笔记</div>
+        <div class="num">{{ noteTotal }}<span class="unit">篇</span></div>
+      </div>
+      <div class="stat dim">
+        <div class="cap">待办<span class="chip">v3.0</span></div>
+        <div class="num">—</div>
+      </div>
+      <div class="stat dim">
+        <div class="cap">打卡<span class="chip">v3.1</span></div>
+        <div class="num">—</div>
+      </div>
+    </div>
+
+    <!-- 最近笔记 -->
+    <div class="sec-head">
+      <h2>最近笔记</h2>
+      <span class="more" @click="emit('navigate', 'notes')">查看全部 ›</span>
+    </div>
+
+    <div v-if="recent.length" class="recent">
+      <div v-for="item in recent" :key="item.relPath" class="row" @click="openNote(item.relPath)">
+        <div class="title">{{ item.title }}</div>
+        <div class="path">{{ dirText(item.dir) }}</div>
+        <div class="time">{{ relativeTime(item.mtimeMs) }}</div>
+        <div class="go">›</div>
+      </div>
+    </div>
+    <div v-else class="empty-line">
+      {{ workspace.root ? '这个工作区里还没有 Markdown 笔记。' : '打开一个工作区后，这里会列出最近编辑的笔记。' }}
+    </div>
+
+    <!-- 目标速览 -->
+    <div class="sec-head">
+      <h2>目标速览</h2>
+      <span class="more" @click="emit('navigate', 'goals')">查看全部 ›</span>
+    </div>
+
+    <div v-if="goals.labels.length" class="lb-pick">
+      <span
+        v-for="opt in filterOptions"
+        :key="opt.id"
+        class="lb"
+        :class="{ on: goalFilter === opt.id }"
+        @click="goalFilter = opt.id"
+        >{{ opt.name }}</span
+      >
+    </div>
+
+    <div v-if="dashGoals.length" class="dash-subj-grid">
+      <div v-for="goal in dashGoals" :key="goal.id" class="sg-card" @click="openGoal(goal.id)">
+        <div>
+          <div class="sg-name">{{ goal.name }}</div>
+          <div class="sg-code">{{ goal.path || '未关联目录' }}</div>
+        </div>
+        <div class="sg-labels">
+          <span v-for="id in goal.labels ?? []" :key="id" class="lb" :class="labelOf(id).tone">
+            {{ labelOf(id).name }}
+          </span>
+        </div>
+        <div class="sg-cd">
+          <span class="n">{{ numOf(goal.exam).n }}</span>
+          <span class="u">{{ numOf(goal.exam).u }}</span>
+        </div>
+        <div class="sg-foot"><span>{{ noteCountUnder(goal.path) }} 篇笔记</span></div>
+      </div>
+    </div>
+    <div v-else class="empty-line">
+      {{ workspace.root ? '还没有目标。到「目标」页新建一个，或扫描已有目录。' : '打开工作区后可以在这里看到目标进度。' }}
+    </div>
+
+    <!-- 倒数日 -->
+    <div class="sec-head">
+      <h2>倒数日</h2>
+      <span class="more" @click="emit('navigate', 'countdowns')">查看全部 ›</span>
+    </div>
+
+    <div v-if="dashCountdowns.length" class="cd-grid">
+      <div
+        v-for="cd in dashCountdowns"
+        :key="cd.id"
+        class="cd-card"
+        :class="{
+          past: (daysUntil(countdownDate(cd)) ?? 0) < 0,
+          soon: (daysUntil(countdownDate(cd)) ?? 99) <= 7 && (daysUntil(countdownDate(cd)) ?? 0) >= 0
+        }"
+        @click="emit('navigate', 'countdowns')"
+      >
+        <div class="cd-title">{{ cd.title }}</div>
+        <div class="cd-num">
+          <span class="n">{{ numOf(countdownDate(cd)).n }}</span>
+          <span class="u">{{ numOf(countdownDate(cd)).u }}</span>
+        </div>
+        <div class="cd-date">{{ countdownDate(cd) }}</div>
+      </div>
+    </div>
+    <div v-else class="empty-line">还没有倒数日。到「倒数日」页新建一条，或绑定一个目标。</div>
+
+    <!-- 快速开始 -->
+    <div class="sec-head"><h2>快速开始</h2></div>
+
+    <div class="actions">
+      <button class="btn" @click="emit('navigate', 'notes')">新建笔记</button>
+      <button class="btn ghost" disabled>新建脑图<span class="tag">v2.0</span></button>
+      <button class="btn ghost" disabled>新建任务<span class="tag">v3.0</span></button>
+      <button class="btn ghost" disabled>开始番茄钟<span class="tag">v3.1</span></button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--line);
-  flex-shrink: 0;
+.dash {
+  padding: 44px 56px 56px;
 }
 
-.dot.on {
-  background: var(--ink);
+.greet {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 26px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 30px;
 }
 
-.name {
+.greet h1 {
+  font-size: 31px;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.greet h1 .who {
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.greet h1 .who:hover {
+  opacity: 0.6;
+}
+
+.greet .meta {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+  line-height: 1.8;
+  white-space: nowrap;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 42px;
+}
+
+.stat {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px 20px 18px;
+  transition: border-color 0.18s;
+}
+
+.stat:hover {
+  border-color: var(--ink-4);
+}
+
+.stat .cap {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stat .cap .chip {
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--line-soft);
+  color: var(--ink-3);
+  text-transform: none;
+}
+
+.stat .num {
+  margin-top: 14px;
+  font-family: var(--font-mono);
+  font-size: 36px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.stat .num .unit {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--ink-3);
+  margin-left: 4px;
+  letter-spacing: 0;
+}
+
+.stat.dim .num {
+  color: var(--ink-4);
+}
+
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.sec-head h2 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.sec-head .more {
+  font-size: 12px;
+  color: var(--ink-3);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.sec-head .more:hover {
+  color: var(--ink);
+}
+
+.recent {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 42px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 15px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  cursor: pointer;
+  transition: background 0.14s;
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.row:hover {
+  background: var(--hover);
+}
+
+.row .title {
   font-size: 14.5px;
   font-weight: 500;
   flex-shrink: 0;
-  min-width: 200px;
-}
-
-.detail {
-  flex: 1;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-
-.state {
-  font-size: 12px;
-  color: var(--ink-3);
-  font-family: var(--font-mono);
-  letter-spacing: 0.04em;
-}
-
-.state.on {
+  min-width: 180px;
   color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .path {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.row .go {
+  color: var(--ink-4);
+  font-size: 14px;
+  transition: transform 0.15s, color 0.15s;
+}
+
+.row:hover .go {
+  transform: translateX(3px);
+  color: var(--ink);
+}
+
+.empty-line {
+  padding: 22px 20px;
+  margin-bottom: 42px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  color: var(--ink-3);
+  text-align: center;
+  line-height: 1.8;
+}
+
+/* 标记 chip 与筛选条：与目标页保持同一套灰阶 */
+.lb {
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+  background: var(--line-soft);
+  color: var(--ink-2);
+}
+
+.lb.t1 {
+  background: var(--ink);
+  color: #fff;
+}
+
+.lb.t2 {
+  background: #dde1e6;
+  color: var(--ink);
+}
+
+.lb.t3 {
+  background: var(--paper);
+  color: var(--ink-3);
+  border: 1px solid var(--line);
+}
+
+.lb-pick {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.lb-pick .lb {
+  cursor: pointer;
+  border: 1px dashed var(--line);
+  background: var(--paper);
+  color: var(--ink-3);
+  padding: 5px 9px;
+  font-size: 11px;
+  transition: all 0.14s;
+}
+
+.lb-pick .lb:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.lb-pick .lb.on {
+  background: var(--ink);
+  border-color: var(--ink);
+  border-style: solid;
+  color: #fff;
+}
+
+.dash-subj-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin-bottom: 42px;
+}
+
+.sg-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s;
+}
+
+.sg-card:hover {
+  border-color: var(--ink-4);
+}
+
+.sg-name {
+  font-size: 14.5px;
   font-weight: 600;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.sg-code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-4);
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sg-labels {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-height: 16px;
+}
+
+.sg-cd {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.sg-cd .n {
+  font-family: var(--font-mono);
+  font-size: 25px;
+  color: var(--ink);
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.sg-cd .u {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.sg-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 11px;
+  border-top: 1px solid var(--line-soft);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.cd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+  gap: 12px;
+  margin-bottom: 42px;
+}
+
+.cd-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  padding: 15px 17px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  cursor: pointer;
+  transition: border-color 0.16s;
+}
+
+.cd-card:hover {
+  border-color: var(--ink-4);
+}
+
+.cd-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-num {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.cd-num .n {
+  font-family: var(--font-mono);
+  font-size: 29px;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.cd-num .u {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.cd-date {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.cd-card.soon {
+  border-color: var(--ink-3);
+}
+
+.cd-card.past .cd-num .n,
+.cd-card.past .cd-num .u {
+  color: var(--ink-4);
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+.btn {
+  height: 46px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.16s;
+}
+
+.btn:hover {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.btn.ghost {
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.btn.ghost:hover {
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--ink-4);
+}
+
+.btn .tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  opacity: 0.75;
+}
+
+@media (max-width: 1180px) {
+  .dash {
+    padding: 32px 28px 48px;
+  }
+
+  .stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .actions {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .dash-subj-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 </style>

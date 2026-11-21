@@ -150,6 +150,107 @@ body.col-resizing * {
   border-bottom: none;
 }
 
+/* ---------- 目标 / 倒数日模块共用的小控件 ----------
+   两个模块的工具栏与弹窗按钮、输入框样式一致，放在这里只维护一份 */
+.o-btn {
+  height: 30px;
+  padding: 0 12px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.o-btn:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.o-btn.dark {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+
+.o-btn.dark:hover {
+  opacity: 0.85;
+}
+
+.o-btn.danger {
+  color: var(--ink);
+  border-color: var(--ink);
+  font-weight: 600;
+}
+
+.o-btn.danger:hover {
+  background: var(--ink);
+  color: #fff;
+}
+
+.o-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.14s;
+}
+
+.o-input:focus {
+  border-color: var(--ink-3);
+}
+
+textarea.o-input {
+  height: auto;
+  min-height: 64px;
+  padding: 8px 10px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+/* 弹窗里的表单行：左侧标签固定宽度，右侧控件撑满 */
+.o-row {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.o-row.column {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.o-row > .k {
+  width: 74px;
+  flex-shrink: 0;
+  padding-top: 9px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+
+.o-row > .v {
+  flex: 1;
+  min-width: 0;
+}
+
+.o-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 6px;
+  line-height: 1.6;
+}
+
+
 /* ============================================================
    统一提示框：替代原生 title，样式与 UI 稿一致
    left / top 与 data-place 由 tooltip.ts 计算

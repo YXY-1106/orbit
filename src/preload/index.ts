@@ -2,10 +2,16 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
   CloseBehavior,
+  CountdownsFile,
+  DirCheckResult,
   ExternalNoteChange,
+  GoalsFile,
+  GoalsSnapshot,
+  LabelsFile,
   NoteDoc,
   NoteMutationResult,
   OpenWorkspaceResult,
+  RecentNote,
   SearchHit,
   RecentWorkspace,
   WorkspaceConfig,
@@ -17,9 +23,15 @@ import type {
 export type {
   AppSettings,
   CloseBehavior,
+  CountdownsFile,
+  DirCheckResult,
   ExternalNoteChange,
+  GoalsFile,
+  GoalsSnapshot,
+  LabelsFile,
   NoteDoc,
   NoteMutationResult,
+  RecentNote,
   RecentWorkspace,
   SearchHit,
   WorkspaceConfig,
@@ -110,6 +122,8 @@ const api = {
   },
 
   notes: {
+    /** 工作台「最近笔记」：按修改时间倒序取若干篇 */
+    recent: (limit?: number): Promise<RecentNote[]> => ipcRenderer.invoke('notes:recent', limit),
     read: (relPath: string): Promise<{ ok: boolean; doc?: NoteDoc; error?: string }> =>
       ipcRenderer.invoke('notes:read', relPath),
     write: (relPath: string, content: string): Promise<NoteMutationResult> =>
@@ -159,6 +173,39 @@ const api = {
     /** 反向链接：哪些笔记写了 [[title]] */
     backlinks: (title: string): Promise<SearchHit[]> =>
       ipcRenderer.invoke('search:backlinks', title)
+  },
+
+  goals: {
+    /** 一次取回目标树 + 标记字典 + 倒数日；没打开工作区时返回 null */
+    load: (): Promise<GoalsSnapshot | null> => ipcRenderer.invoke('goals:load'),
+    /** 整棵树落盘（meta/goals.json），返回规范化后的结果 */
+    saveTree: (nodes: unknown): Promise<GoalsFile> => ipcRenderer.invoke('goals:saveTree', nodes),
+    saveLabels: (labels: unknown): Promise<LabelsFile> =>
+      ipcRenderer.invoke('goals:saveLabels', labels),
+    /** 倒数日落盘；已失效的目标绑定会在主进程里清成手填 */
+    saveCountdowns: (items: unknown): Promise<CountdownsFile> =>
+      ipcRenderer.invoke('goals:saveCountdowns', items),
+    /** 选择关联目录：只接受工作区内的目录，返回相对路径 */
+    pickDir: (defaultRel?: string): Promise<string | null> =>
+      ipcRenderer.invoke('goals:pickDir', defaultRel),
+    /** 新建目标时建目录（默认 courses/名称） */
+    ensureDir: (rel: string): Promise<void> => ipcRenderer.invoke('goals:ensureDir', rel),
+    /** 删除目标时勾了「同时删除目录」：移入 .orbit/trash，不做真删除 */
+    trashDir: (rel: string): Promise<void> => ipcRenderer.invoke('goals:trashDir', rel),
+    /** 检查目录：三类差异，只读 */
+    checkDirs: (
+      goals: { id: string; name: string; path: string }[]
+    ): Promise<DirCheckResult> => ipcRenderer.invoke('goals:checkDirs', goals),
+    /** 工作区内所有目录，批量选择目录时用 */
+    listDirs: (): Promise<string[]> => ipcRenderer.invoke('goals:listDirs'),
+    /** 任一窗口改了目标 / 标记 / 倒数日后广播 */
+    onChanged: (
+      cb: (patch: { goals?: GoalsFile; labels?: LabelsFile; countdowns?: CountdownsFile }) => void
+    ): (() => void) => {
+      const handler = (_e: unknown, patch: Parameters<typeof cb>[0]) => cb(patch)
+      ipcRenderer.on('goals:changed', handler)
+      return () => ipcRenderer.removeListener('goals:changed', handler)
+    }
   },
 
   app: {

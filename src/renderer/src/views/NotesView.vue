@@ -178,6 +178,21 @@ function openFromTree(node: WorkspaceNode): void {
   void activateNode(node.relPath)
 }
 
+/**
+ * 其它页面要求打开某篇笔记（工作台的「最近笔记」）。
+ * 写入方只设置 notes.pendingOpen，这里读完立即清空，避免重复打开。
+ */
+watch(
+  () => notes.pendingOpen,
+  (rel) => {
+    if (!rel) return
+    notes.pendingOpen = null
+    void activateNode(rel)
+  },
+  // 从工作台点进来时笔记页是刚挂载的，值在挂载前就已写入，需要立即执行一次
+  { immediate: true }
+)
+
 function startCreate(kind: 'note' | 'folder'): void {
   const parent = targetParent()
   if (parent) expanded.value.add(parent)

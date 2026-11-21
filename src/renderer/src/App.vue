@@ -5,6 +5,8 @@ import SideBar from './components/SideBar.vue'
 import SplitHandle from './components/SplitHandle.vue'
 import WorkspaceModal from './components/WorkspaceModal.vue'
 import DashboardView from './views/DashboardView.vue'
+import GoalsView from './views/GoalsView.vue'
+import CountdownsView from './views/CountdownsView.vue'
 import NotesView from './views/NotesView.vue'
 import ProfileView from './views/ProfileView.vue'
 import SettingsView from './views/SettingsView.vue'
@@ -66,6 +68,8 @@ onUnmounted(() => {
 
 const VIEWS = {
   dashboard: DashboardView,
+  goals: GoalsView,
+  countdowns: CountdownsView,
   notes: NotesView,
   profile: ProfileView,
   settings: SettingsView

@@ -1,0 +1,432 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import AppModal from '../components/AppModal.vue'
+import { workspace } from '../composables/useWorkspace'
+import {
+  addCountdown,
+  countdownDate,
+  countdownSource,
+  daysUntil,
+  goals,
+  loadGoals,
+  removeCountdown,
+  sortedCountdowns,
+  todayISO,
+  updateCountdown
+} from '../stores/goals'
+
+/**
+ * 倒数日模块（v2.1）：可建多条，可绑定目标。
+ * 绑定后日期直接取目标的目标日期，目标改期这里自动跟着变，不用维护两处。
+ */
+const emit = defineEmits<{ (e: 'open-workspace'): void }>()
+
+/** 正在编辑的倒数日 id；null 表示弹窗关闭，'new' 表示新建 */
+const editingId = ref<string | null>(null)
+
+/** 弹窗表单 */
+const form = reactive({
+  title: '',
+  date: '',
+  goalId: '',
+  note: ''
+})
+
+const formError = ref('')
+
+/** 可绑定的目标：只有填了目标日期的目标才有意义 */
+const bindableGoals = computed(() =>
+  goals.nodes
+    .filter((n) => n.kind === 'goal' && n.exam)
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
+)
+
+/** 列表：按剩余天数升序，已过期排最后（需求 N05） */
+const list = computed(() => sortedCountdowns())
+
+onMounted(() => {
+  void loadGoals()
+})
+
+watch(
+  () => workspace.root,
+  () => {
+    void loadGoals(true)
+  }
+)
+
+/** 打开新建弹窗：默认 30 天后，用户再改 */
+function openNew(): void {
+  editingId.value = 'new'
+  const d = new Date()
+  d.setDate(d.getDate() + 30)
+  form.title = ''
+  form.date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  form.goalId = ''
+  form.note = ''
+  formError.value = ''
+}
+
+/** 打开编辑弹窗 */
+function openEdit(id: string): void {
+  const cd = goals.countdowns.find((c) => c.id === id)
+  if (!cd) return
+  editingId.value = id
+  form.title = cd.title
+  form.date = cd.date
+  form.goalId = cd.goalId ?? ''
+  form.note = cd.note ?? ''
+  formError.value = ''
+}
+
+function closeModal(): void {
+  editingId.value = null
+  formError.value = ''
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+/** 绑定的目标改了日期时，这里实时显示的就是目标日期 */
+const boundGoalDate = computed(() => {
+  if (!form.goalId) return null
+  const goal = goals.nodes.find((n) => n.id === form.goalId)
+  return goal?.exam ?? null
+})
+
+async function submit(): Promise<void> {
+  formError.value = ''
+  if (!form.title.trim()) {
+    formError.value = '标题不能为空'
+    return
+  }
+
+  const date = boundGoalDate.value || form.date || todayISO()
+
+  if (editingId.value === 'new') {
+    const ok = await addCountdown({
+      title: form.title,
+      date,
+      goalId: form.goalId || null,
+      note: form.note
+    })
+    if (!ok) {
+      formError.value = goals.error || '新建失败'
+      return
+    }
+  } else if (editingId.value) {
+    const ok = await updateCountdown(editingId.value, {
+      title: form.title,
+      date,
+      goalId: form.goalId || null,
+      note: form.note
+    })
+    if (!ok) {
+      formError.value = goals.error || '保存失败'
+      return
+    }
+  }
+
+  closeModal()
+}
+
+async function del(id: string): Promise<void> {
+  await removeCountdown(id)
+}
+
+/** 卡片上的大数字与单位：过期显示"已过期 N 天"（需求 N05） */
+function numOf(date: string): { n: string; u: string } {
+  const d = daysUntil(date)
+  if (d === null) return { n: '—', u: '未设日期' }
+  if (d < 0) return { n: String(Math.abs(d)), u: '天前（已过期）' }
+  if (d === 0) return { n: '0', u: '今天' }
+  return { n: String(d), u: '天后' }
+}
+
+/** 卡片状态：7 天内加粗边框，已过期变浅灰 */
+function cardClass(date: string): string {
+  const d = daysUntil(date)
+  if (d === null) return ''
+  if (d < 0) return 'past'
+  return d <= 7 ? 'soon' : ''
+}
+</script>
+
+<template>
+  <div class="cd-view">
+    <div class="cd-head">
+      <h1>倒数日</h1>
+      <span class="cnt">{{ list.length }} 条</span>
+      <button class="o-btn dark" :disabled="!workspace.root" @click="openNew">新建倒数日</button>
+    </div>
+
+    <p class="cd-note">
+      倒数日可以手填日期，也可以绑定一个目标——绑定后自动取该目标的目标日期，目标改期时这里跟着变，不用维护两处。
+    </p>
+
+    <div v-if="!workspace.root" class="cd-empty">
+      还没有打开工作区。<br />
+      <button class="o-btn" style="margin-top: 12px" @click="emit('open-workspace')">打开工作区</button>
+    </div>
+
+    <div v-else-if="list.length" class="cd-grid">
+      <div
+        v-for="cd in list"
+        :key="cd.id"
+        class="cd-card"
+        :class="cardClass(countdownDate(cd))"
+        @click="openEdit(cd.id)"
+      >
+        <div class="cd-card-top">
+          <span class="cd-title">{{ cd.title }}</span>
+          <button
+            class="cd-del"
+            data-tip="删除"
+            aria-label="删除"
+            @click.stop="del(cd.id)"
+          >
+            ×
+          </button>
+        </div>
+        <div class="cd-src">{{ countdownSource(cd) }}</div>
+        <div class="cd-num">
+          <span class="n">{{ numOf(countdownDate(cd)).n }}</span>
+          <span class="u">{{ numOf(countdownDate(cd)).u }}</span>
+        </div>
+        <div class="cd-date">{{ countdownDate(cd) }}</div>
+      </div>
+    </div>
+
+    <div v-else-if="workspace.root" class="cd-empty">
+      还没有倒数日。<br />
+      手填一个日期，或绑定一个目标自动取它的目标日期。
+    </div>
+
+    <!-- 新建 / 编辑 -->
+    <AppModal
+      v-if="editingId"
+      :title="editingId === 'new' ? '新建倒数日' : '编辑倒数日'"
+      @close="closeModal"
+    >
+      <div class="o-row">
+        <div class="k">标题</div>
+        <div class="v">
+          <input v-model="form.title" class="o-input" placeholder="例如：项目上线" autofocus />
+        </div>
+      </div>
+
+      <div class="o-row">
+        <div class="k">绑定目标</div>
+        <div class="v">
+          <select v-model="form.goalId" class="o-input">
+            <option value="">不绑定（手填日期）</option>
+            <option v-for="g in bindableGoals" :key="g.id" :value="g.id">
+              {{ g.name }} · {{ g.exam }}
+            </option>
+          </select>
+          <div class="o-hint">
+            只有填了目标日期的目标可以绑定。绑定后日期以目标为准，目标改期这里自动更新。
+          </div>
+        </div>
+      </div>
+
+      <div class="o-row">
+        <div class="k">日期</div>
+        <div class="v">
+          <input v-model="form.date" type="date" class="o-input" :disabled="!!form.goalId" />
+          <div v-if="boundGoalDate" class="o-hint">当前取目标日期：{{ boundGoalDate }}</div>
+        </div>
+      </div>
+
+      <div class="o-row">
+        <div class="k">备注</div>
+        <div class="v">
+          <textarea v-model="form.note" class="o-input" placeholder="可选" />
+        </div>
+      </div>
+
+      <div v-if="formError" class="err">{{ formError }}</div>
+
+      <template #foot>
+        <button v-if="editingId !== 'new'" class="o-btn danger" @click="del(editingId); closeModal()">
+          删除
+        </button>
+        <button class="o-btn" @click="closeModal">取消</button>
+        <button class="o-btn dark" @click="submit">保存</button>
+      </template>
+    </AppModal>
+  </div>
+</template>
+
+<style scoped>
+.cd-view {
+  padding: 36px 44px 60px;
+  max-width: 1080px;
+  height: 100%;
+  overflow: auto;
+}
+
+.cd-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.cd-head h1 {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.cd-head .cnt {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+}
+
+.cd-head .o-btn {
+  margin-left: auto;
+}
+
+.cd-note {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.8;
+  margin: 0 0 22px;
+  max-width: 620px;
+}
+
+.cd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+  gap: 12px;
+}
+
+.cd-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  padding: 15px 17px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  cursor: pointer;
+  transition: border-color 0.16s;
+}
+
+.cd-card:hover {
+  border-color: var(--ink-4);
+}
+
+.cd-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.cd-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 删除按钮平时不打扰，hover 才出现 */
+.cd-del {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--ink-4);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.cd-card:hover .cd-del {
+  opacity: 1;
+}
+
+.cd-del:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+
+.cd-src {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-4);
+  letter-spacing: 0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-num {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.cd-num .n {
+  font-family: var(--font-mono);
+  font-size: 29px;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.cd-num .u {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.cd-date {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+/* 7 天内：加粗边框提示；已过期：数字变浅灰 */
+.cd-card.soon {
+  border-color: var(--ink-3);
+}
+
+.cd-card.past .cd-num .n,
+.cd-card.past .cd-num .u {
+  color: var(--ink-4);
+}
+
+.cd-empty {
+  padding: 34px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  line-height: 1.8;
+}
+
+.err {
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--ink);
+  background: var(--line-soft);
+  border-radius: 6px;
+  padding: 8px 10px;
+  line-height: 1.6;
+}
+</style>

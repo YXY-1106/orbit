@@ -4,6 +4,7 @@ import { loadSettings, saveSettings, settingsFilePath, type AppSettings } from '
 import { registerWorkspaceIpc } from './workspace'
 import { registerNotesIpc } from './notes'
 import { registerSearchIpc } from './search'
+import { registerGoalsIpc } from './goals'
 // 本模块顶层注册自定义协议的安全策略，必须在 app ready 之前被 import
 import { registerAssetProtocol } from './assets'
 
@@ -258,6 +259,7 @@ function registerIpc() {
   registerWorkspaceIpc()
   registerNotesIpc()
   registerSearchIpc()
+  registerGoalsIpc()
 }
 
 /**

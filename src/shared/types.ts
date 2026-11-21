@@ -97,6 +97,95 @@ export interface ExternalNoteChange {
   content: string
 }
 
+/* ------------------------------------------------------------------
+   目标 / 标记 / 倒数日（v2.1）
+   三份数据都放在工作区的 meta/ 下，整份 JSON 读写：
+   目标树是逻辑结构，不依赖磁盘上有没有同名目录（需求 S01/S02）。
+   ------------------------------------------------------------------ */
+
+/** 节点类型：分组只用来归类，目标才是带元数据的条目 */
+export type GoalKind = 'group' | 'goal'
+
+/** 目标树节点，对应 meta/goals.json 的 nodes 条目 */
+export interface GoalNode {
+  /** 稳定 ID：改名、移动、换目录都不变 */
+  id: string
+  kind: GoalKind
+  name: string
+  /** 父节点 id，null 表示顶层 */
+  parent: string | null
+  /** 同级序号，只有手动拖拽过才有；没有则走默认排序（需求 S10） */
+  sort?: number
+  /** 关联目录（工作区相对路径），可为空；分组没有此字段 */
+  path?: string | null
+  /** 标记 id 数组，一个目标可挂多个（需求 S07） */
+  labels?: string[]
+  /** 目标日期 YYYY-MM-DD */
+  exam?: string | null
+  note?: string
+}
+
+export interface GoalsFile {
+  version: number
+  nodes: GoalNode[]
+}
+
+/** 标记灰阶档位：界面禁用彩色，只留三档明度（约束 §2.1） */
+export type LabelTone = 't1' | 't2' | 't3'
+
+export interface GoalLabel {
+  id: string
+  name: string
+  tone: LabelTone
+}
+
+export interface LabelsFile {
+  version: number
+  labels: GoalLabel[]
+}
+
+/** 一条倒数日；绑定目标后日期以目标的 exam 为准（需求 N02） */
+export interface Countdown {
+  id: string
+  title: string
+  /** 手填日期 YYYY-MM-DD；绑定目标时只作为兜底 */
+  date: string
+  /** 绑定的目标 id，null 表示纯手填 */
+  goalId?: string | null
+  note?: string
+}
+
+export interface CountdownsFile {
+  version: number
+  items: Countdown[]
+}
+
+/** 主进程一次带回的三份元数据，省掉三轮 IPC */
+export interface GoalsSnapshot {
+  goals: GoalsFile
+  labels: LabelsFile
+  countdowns: CountdownsFile
+}
+
+/** 最近编辑的笔记条目（工作台 W02） */
+export interface RecentNote {
+  relPath: string
+  title: string
+  /** 所在目录，用于展示路径 */
+  dir: string
+  mtimeMs: number
+}
+
+/** 检查目录结果：三类差异，全部只读（需求 S15） */
+export interface DirCheckResult {
+  /** 目标指向的目录已不存在 */
+  missing: { id: string; name: string; path: string }[]
+  /** 磁盘上有、但没有目标指向的目录 */
+  untracked: string[]
+  /** 被多个目标同时指向的目录 */
+  shared: { path: string; names: string[] }[]
+}
+
 /** 全文搜索 / 反向链接的一条结果 */
 export interface SearchHit {
   relPath: string

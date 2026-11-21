@@ -11,7 +11,8 @@ const emit = defineEmits<{ (e: 'navigate', key: string): void }>()
 
 const items: NavItem[] = [
   { key: 'dashboard', label: '工作台' },
-  { key: 'subject', label: '科目', version: 'v2.1' },
+  { key: 'goals', label: '目标' },
+  { key: 'countdowns', label: '倒数日' },
   { key: 'notes', label: '笔记' },
   { key: 'mindmap', label: '脑图', version: 'v2.0' },
   { key: 'tasks', label: '清单', version: 'v3.0' },

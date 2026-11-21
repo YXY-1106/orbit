@@ -1,13 +1,14 @@
 import { promises as fs } from 'fs'
+import type { Dirent } from 'fs'
 import { tmpdir } from 'os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'path'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { atomicWriteFile } from '../core/fs/atomicWrite'
 import { newNoteContent } from '../core/doc/note'
-import { getSessionRoot } from './session'
+import { getSessionRoot, hasSessionRoot } from './session'
 import { rememberWrite } from './writeTrack'
 import { resolveAssetRel } from './assets'
-import type { NoteDoc, NoteMutationResult } from '../shared/types'
+import type { NoteDoc, NoteMutationResult, RecentNote } from '../shared/types'
 
 /** 这些目录不参与笔记操作，既是扫描忽略项也是写入禁区 */
 const IGNORED = new Set(['.orbit', '.git', 'node_modules'])
@@ -72,6 +73,53 @@ async function readNote(rel: string): Promise<NoteDoc> {
   const abs = relToAbs(rel)
   const [content, stat] = await Promise.all([fs.readFile(abs, 'utf8'), fs.stat(abs)])
   return { relPath: rel, content, mtimeMs: stat.mtimeMs }
+}
+
+/**
+ * 最近编辑的笔记（工作台 W02）。
+ * 参数 limit：最多返回多少篇，工作台取 5 篇。
+ * 返回：按修改时间倒序的笔记条目；扫描失败时返回空数组，工作台显示空状态而不是报错。
+ */
+async function recentNotes(limit: number): Promise<RecentNote[]> {
+  const root = getSessionRoot()
+  const found: { rel: string; mtimeMs: number }[] = []
+  // 深目录也可能有笔记，但过深的递归在超大工作区会拖慢启动，限 12 层足够
+  const MAX_DEPTH = 12
+
+  async function walk(absDir: string, relDir: string, depth: number): Promise<void> {
+    if (depth > MAX_DEPTH) return
+    let entries: Dirent[] = []
+    try {
+      entries = await fs.readdir(absDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (IGNORED.has(entry.name) || entry.name.startsWith('.')) continue
+      const rel = relDir ? `${relDir}/${entry.name}` : entry.name
+      const abs = join(absDir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(abs, rel, depth + 1)
+      } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        const stat = await fs.stat(abs).catch(() => null)
+        if (stat) found.push({ rel, mtimeMs: stat.mtimeMs })
+      }
+    }
+  }
+
+  await walk(root, '', 0)
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs)
+
+  return found.slice(0, Math.max(1, Math.round(limit))).map(({ rel, mtimeMs }) => {
+    const name = rel.split('/').pop() ?? rel
+    const i = rel.lastIndexOf('/')
+    return {
+      relPath: rel,
+      title: name.replace(/\.md$/i, ''),
+      dir: i === -1 ? '' : rel.slice(0, i),
+      mtimeMs
+    }
+  })
 }
 
 async function writeNote(rel: string, content: string): Promise<NoteMutationResult> {
@@ -269,6 +317,17 @@ async function openWithSystem(rel: string): Promise<NoteMutationResult> {
 
 /** 注册笔记相关 IPC，由主进程入口调用 */
 export function registerNotesIpc(): void {
+  // 工作台「最近笔记」：没有打开工作区时返回空列表，界面走空状态
+  ipcMain.handle('notes:recent', async (_e, limit: unknown) => {
+    if (!hasSessionRoot()) return []
+    const n = typeof limit === 'number' && Number.isFinite(limit) ? limit : 5
+    try {
+      return await recentNotes(n)
+    } catch {
+      return []
+    }
+  })
+
   ipcMain.handle('notes:read', async (_e, rel: unknown) => {
     try {
       return { ok: true, doc: await readNote(String(rel ?? '')) }

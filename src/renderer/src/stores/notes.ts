@@ -41,9 +41,13 @@ export const notes = reactive({
   loading: false,
   error: '',
   /** 由外部（草稿恢复 / 外部改动）替换正文时自增，编辑器据此重设内容 */
-  textVersion: 0
+  textVersion: 0,
+  /**
+   * 别的页面要求打开的笔记（工作台点"最近笔记"走这里）。
+   * 笔记页读到后自行打开并清空，避免跨页面传函数。
+   */
+  pendingOpen: null as string | null
 })
-
 const docs = new Map<string, DocEntry>()
 
 /** 每个标签的 EditorState，切标签时保留撤销历史（编辑器组件读写） */
