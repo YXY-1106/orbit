@@ -103,6 +103,10 @@ const dirCheckBusy = ref(false)
 const dirList = ref<string[]>([])
 const dirPicked = ref<Set<string>>(new Set())
 const dirFilter = ref('')
+/** 候选目录的排序方式：同级目录按名称升序或降序排列 */
+const dirSort = ref<'asc' | 'desc'>('asc')
+/** 被手动收起的候选目录（默认全展开：层级最多三层，展开反而更好找） */
+const dirCollapsed = ref<Set<string>>(new Set())
 
 /** 「同时删除关联目录」的选择：记住上次（需求 S03） */
 const deleteWithDir = ref(localStorage.getItem('orbit.goals.deleteDir') === '1')
@@ -496,6 +500,8 @@ async function removeLabelRow(label: GoalLabel): Promise<void> {
 async function openBatch(): Promise<void> {
   modalError.value = ''
   dirFilter.value = ''
+  dirSort.value = 'asc'
+  dirCollapsed.value = new Set()
   dirPicked.value = new Set()
   batchModal.value = true
   try {
@@ -509,11 +515,90 @@ async function openBatch(): Promise<void> {
   }
 }
 
-const filteredDirs = computed(() => {
+/** 候选目录树的节点：name 只用于展示，path 才是身份 */
+interface DirNode {
+  name: string
+  path: string
+  children: DirNode[]
+}
+
+/**
+ * 过滤后仍要保留命中项的所有祖先，否则树会缺层级、看不出目录在哪。
+ * 返回空集表示没在过滤（交给调用方按"全显示"处理）。
+ */
+const dirVisibleSet = computed<Set<string>>(() => {
   const q = dirFilter.value.trim().toLowerCase()
-  if (!q) return dirList.value
-  return dirList.value.filter((dir) => dir.toLowerCase().includes(q))
+  if (!q) return new Set<string>()
+  const keep = new Set<string>()
+  for (const dir of dirList.value) {
+    if (!dir.toLowerCase().includes(q)) continue
+    const parts = dir.split('/')
+    // 命中项自身 + 每一级祖先都保留
+    for (let i = 1; i <= parts.length; i++) keep.add(parts.slice(0, i).join('/'))
+  }
+  return keep
 })
+
+/** 把扁平路径列表拼成树，同一层的兄弟节点按当前排序规则排列 */
+const dirTree = computed<DirNode[]>(() => {
+  const root: DirNode = { name: '', path: '', children: [] }
+  const byPath = new Map<string, DirNode>([['', root]])
+  const visible = dirVisibleSet.value
+
+  for (const dir of dirList.value) {
+    if (visible.size && !visible.has(dir)) continue
+    const parts = dir.split('/')
+    let parent = root
+    for (let i = 0; i < parts.length; i++) {
+      const path = parts.slice(0, i + 1).join('/')
+      let node = byPath.get(path)
+      if (!node) {
+        node = { name: parts[i], path, children: [] }
+        byPath.set(path, node)
+        parent.children.push(node)
+      }
+      parent = node
+    }
+  }
+
+  // 逐层排序：中文按拼音，数字按数值（ch2 排在 ch10 前面）
+  const direction = dirSort.value === 'asc' ? 1 : -1
+  const sortTree = (nodes: DirNode[]): void => {
+    nodes.sort((a, b) => direction * a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }))
+    nodes.forEach((n) => sortTree(n.children))
+  }
+  sortTree(root.children)
+  return root.children
+})
+
+/** 是否正在过滤：过滤时全部强制展开，折叠箭头也一并隐藏 */
+const dirFiltering = computed(() => dirFilter.value.trim().length > 0)
+
+/** 树摊平成可渲染的行；过滤时强制展开，保证命中项一定看得见 */
+const dirRows = computed(() => {
+  const filtering = !!dirVisibleSet.value.size
+  const out: { node: DirNode; depth: number; hasKids: boolean; open: boolean }[] = []
+
+  const walk = (nodes: DirNode[], depth: number): void => {
+    for (const node of nodes) {
+      const hasKids = node.children.length > 0
+      const open = hasKids && (filtering || !dirCollapsed.value.has(node.path))
+      out.push({ node, depth, hasKids, open })
+      if (open) walk(node.children, depth + 1)
+    }
+  }
+
+  walk(dirTree.value, 0)
+  return out
+})
+
+/** 展开 / 收起某一级目录 */
+function toggleDirOpen(path: string): void {
+  if (dirCollapsed.value.has(path)) dirCollapsed.value.delete(path)
+  else dirCollapsed.value.add(path)
+  // 直接改 Set 不触发响应，重新赋值一份
+  dirCollapsed.value = new Set(dirCollapsed.value)
+}
 
 function toggleDirPick(dir: string): void {
   if (dirPicked.value.has(dir)) dirPicked.value.delete(dir)
@@ -530,6 +615,71 @@ async function submitBatch(): Promise<void> {
     return
   }
   batchModal.value = false
+}
+
+/* ---------- 检查目录：路径按层级展示 ---------- */
+
+interface PathTreeNode {
+  name: string
+  path: string
+  children: PathTreeNode[]
+}
+
+/**
+ * 把一组目录路径摊平成带缩进的行（检查目录的三个分组共用）。
+ * 参数 paths：工作区相对路径数组。
+ * 返回：按名称排序（数字按数值）、全部展开的行，depth 用于缩进。
+ */
+function pathRows(paths: string[]): { name: string; path: string; depth: number }[] {
+  const root: PathTreeNode = { name: '', path: '', children: [] }
+  const byPath = new Map<string, PathTreeNode>([['', root]])
+
+  for (const dir of paths) {
+    const parts = dir.split('/')
+    let parent = root
+    for (let i = 0; i < parts.length; i++) {
+      const path = parts.slice(0, i + 1).join('/')
+      let node = byPath.get(path)
+      if (!node) {
+        node = { name: parts[i], path, children: [] }
+        byPath.set(path, node)
+        parent.children.push(node)
+      }
+      parent = node
+    }
+  }
+
+  const out: { name: string; path: string; depth: number }[] = []
+  const walk = (nodes: PathTreeNode[], depth: number): void => {
+    nodes.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true }))
+    for (const node of nodes) {
+      out.push({ name: node.name, path: node.path, depth })
+      walk(node.children, depth + 1)
+    }
+  }
+  walk(root.children, 0)
+  return out
+}
+
+/** 三个分组的树形行：缺失的目录、还没登记的目录、被多个目标共用的目录 */
+const missingRows = computed(() => pathRows((dirCheck.value?.missing ?? []).map((m) => m.path)))
+const untrackedRows = computed(() => pathRows(dirCheck.value?.untracked ?? []))
+const sharedRows = computed(() => pathRows((dirCheck.value?.shared ?? []).map((s) => s.path)))
+
+/** 只有真正缺失的那一级才给「重新选择」，它的祖先只是用来还原层级 */
+function isMissingLeaf(path: string): boolean {
+  return (dirCheck.value?.missing ?? []).some((m) => m.path === path)
+}
+
+/** 共用目录被哪些目标指向 */
+function sharedNames(path: string): string {
+  return (dirCheck.value?.shared ?? []).find((s) => s.path === path)?.names.join(' / ') ?? ''
+}
+
+/** 按路径修一条缺失的目标：id 由路径查回来，模板里就不必写非空断言 */
+async function repairMissingByPath(path: string): Promise<void> {
+  const id = (dirCheck.value?.missing ?? []).find((m) => m.path === path)?.id
+  if (id) await repairMissing(id)
 }
 
 /* ---------- 检查目录 ---------- */
@@ -1190,16 +1340,48 @@ onUnmounted(() => {
     <AppModal v-if="batchModal" title="批量选择目录" wide @close="batchModal = false">
       <div class="batch-bar">
         <input v-model="dirFilter" class="o-input" placeholder="过滤目录…" />
+        <select v-model="dirSort" class="o-input sort-select" aria-label="排序方式">
+          <option value="asc">名称 A → Z</option>
+          <option value="desc">名称 Z → A</option>
+        </select>
       </div>
-      <div v-if="filteredDirs.length" class="batch-list">
-        <label v-for="dir in filteredDirs" :key="dir" class="batch-item">
-          <input type="checkbox" :checked="dirPicked.has(dir)" @change="toggleDirPick(dir)" />
-          <span class="nm">{{ dir.split('/').pop() }}</span>
-          <span class="p">{{ dir }}</span>
-        </label>
+
+      <!-- 目录按层级缩进展示：父级可以收起，勾选只针对目录本身，不会连带子目录 -->
+      <div v-if="dirRows.length" class="dir-tree">
+        <div
+          v-for="row in dirRows"
+          :key="row.node.path"
+          class="dir-row"
+          :style="{ paddingLeft: `${4 + row.depth * 16}px` }"
+        >
+          <button
+            v-if="row.hasKids && !dirFiltering"
+            type="button"
+            class="tw"
+            :class="{ open: row.open }"
+            :data-tip="row.open ? '收起' : '展开'"
+            :aria-label="row.open ? '收起' : '展开'"
+            @click="toggleDirOpen(row.node.path)"
+          >
+            ›
+          </button>
+          <span v-else class="tw-dot" />
+
+          <label class="pick">
+            <input
+              type="checkbox"
+              :checked="dirPicked.has(row.node.path)"
+              @change="toggleDirPick(row.node.path)"
+            />
+            <span class="nm" :data-tip="row.node.path">{{ row.node.name }}</span>
+          </label>
+        </div>
       </div>
       <div v-else class="st-empty">
-        工作区里没有可登记的目录。<br />已经是目标的目录不会重复列出。
+        <template v-if="dirList.length">没有匹配的目录。</template>
+        <template v-else>
+          工作区里没有可登记的目录。<br />已经是目标的目录不会重复列出。
+        </template>
       </div>
       <div class="o-hint">名称取目录末段，目录内容原样不动，只写一条目标记录。</div>
       <div v-if="modalError" class="err">{{ modalError }}</div>
@@ -1213,7 +1395,14 @@ onUnmounted(() => {
     </AppModal>
 
     <!-- ---------- 检查目录 ---------- -->
-    <AppModal v-if="checkModal" title="检查目录" wide @close="checkModal = false">
+    <!-- 底部已有「关闭」入口，这里不再放右上角 ✕ -->
+    <AppModal
+      v-if="checkModal"
+      title="检查目录"
+      wide
+      :closable="false"
+      @close="checkModal = false"
+    >
       <div class="check-lead">
         只读检查：目标与磁盘目录是否对得上，不会改动任何文件。
         <span class="chip">只读</span>
@@ -1223,32 +1412,59 @@ onUnmounted(() => {
       <template v-else-if="dirCheck">
         <div class="check-group">
           <h4>找不到的文件夹（{{ dirCheck.missing.length }}）</h4>
-          <div v-for="item in dirCheck.missing" :key="item.id" class="check-row">
-            <span class="nm">{{ item.name }}</span>
-            <span class="p">{{ item.path }}</span>
-            <button class="o-btn" @click="repairMissing(item.id)">重新选择</button>
+          <div v-if="missingRows.length" class="dir-tree short">
+            <div
+              v-for="row in missingRows"
+              :key="row.path"
+              class="dir-row"
+              :style="{ paddingLeft: `${4 + row.depth * 16}px` }"
+            >
+              <span class="tw-dot" />
+              <span class="nm" :data-tip="row.path">{{ row.name }}</span>
+              <button
+                v-if="isMissingLeaf(row.path)"
+                class="o-btn"
+                @click="repairMissingByPath(row.path)"
+              >
+                重新选择
+              </button>
+            </div>
           </div>
-          <div v-if="!dirCheck.missing.length" class="check-none">没有差异</div>
+          <div v-else class="check-none">没有差异</div>
         </div>
 
         <div class="check-group">
           <h4>还没成为目标的文件夹（{{ dirCheck.untracked.length }}）</h4>
-          <div v-for="dir in dirCheck.untracked" :key="dir" class="check-row">
-            <span class="nm">{{ dir.split('/').pop() }}</span>
-            <span class="p">{{ dir }}</span>
-            <button class="o-btn" @click="claimUntracked(dir)">建为目标</button>
+          <div v-if="untrackedRows.length" class="dir-tree short">
+            <div
+              v-for="row in untrackedRows"
+              :key="row.path"
+              class="dir-row"
+              :style="{ paddingLeft: `${4 + row.depth * 16}px` }"
+            >
+              <span class="tw-dot" />
+              <span class="nm" :data-tip="row.path">{{ row.name }}</span>
+              <button class="o-btn" @click="claimUntracked(row.path)">建为目标</button>
+            </div>
           </div>
-          <div v-if="!dirCheck.untracked.length" class="check-none">没有差异</div>
+          <div v-else class="check-none">没有差异</div>
         </div>
 
         <div class="check-group">
           <h4>被多个目标指向的文件夹（{{ dirCheck.shared.length }}）</h4>
-          <div v-for="item in dirCheck.shared" :key="item.path" class="check-row">
-            <span class="nm">{{ item.names.join(' / ') }}</span>
-            <span class="p">{{ item.path }}</span>
-            <span class="tag">共用</span>
+          <div v-if="sharedRows.length" class="dir-tree short">
+            <div
+              v-for="row in sharedRows"
+              :key="row.path"
+              class="dir-row"
+              :style="{ paddingLeft: `${4 + row.depth * 16}px` }"
+            >
+              <span class="tw-dot" />
+              <span class="nm" :data-tip="row.path">{{ row.name }}</span>
+              <span class="tag">{{ sharedNames(row.path) }}</span>
+            </div>
           </div>
-          <div v-if="!dirCheck.shared.length" class="check-none">没有差异</div>
+          <div v-else class="check-none">没有差异</div>
         </div>
       </template>
       <div v-if="modalError" class="err">{{ modalError }}</div>
@@ -2323,52 +2539,125 @@ onUnmounted(() => {
 }
 
 .batch-bar {
+  display: flex;
+  gap: 8px;
   margin-bottom: 10px;
 }
 
-.batch-list {
+/* 过滤框吃掉剩余宽度；o-input 默认 width:100%，在 flex 里必须显式收缩 */
+.batch-bar .o-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 排序下拉：固定宽度，不跟过滤框抢空间 */
+.sort-select {
+  width: 132px;
+  flex-shrink: 0;
+}
+
+/* 目录树容器：批量选择与检查目录共用 */
+.dir-tree {
   max-height: 300px;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  padding: 6px;
+  padding: 4px;
 }
 
-.batch-item {
+/* 检查目录里三组各一截，避免一组长到把别的挤出视野 */
+.dir-tree.short {
+  max-height: 180px;
+}
+
+.dir-row {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 8px 9px;
-  border-radius: 6px;
+  gap: 6px;
+  padding: 5px 8px 5px 0;
+  border-radius: 5px;
   font-size: 12.5px;
   color: var(--ink-2);
-  cursor: pointer;
 }
 
-.batch-item:hover {
+.dir-row:hover {
   background: var(--hover);
 }
 
-.batch-item input {
+/* 折叠箭头：与目标树同一套视觉语言 */
+.dir-row .tw {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-4);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s;
+}
+
+.dir-row .tw.open {
+  transform: rotate(90deg);
+}
+
+/* 没有子目录的行用等宽占位，保证同一层名称左对齐 */
+.dir-row .tw-dot {
+  width: 16px;
+  flex-shrink: 0;
+}
+
+.dir-row .pick {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.dir-row .pick input {
   flex-shrink: 0;
   accent-color: var(--ink);
   cursor: pointer;
 }
 
-.batch-item .nm {
-  font-weight: 600;
+.dir-row .nm {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
   color: var(--ink);
 }
 
-.batch-item .p {
+/* 行尾动作按钮：靠右，比工具栏按钮小一号 */
+.dir-row .o-btn {
   margin-left: auto;
+  height: 24px;
+  font-size: 11px;
+  padding: 0 8px;
+}
+
+/* 行尾说明（共用目录被哪些目标指着） */
+.dir-row .tag {
+  margin-left: auto;
+  max-width: 55%;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 9.5px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--line-soft);
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 60%;
 }
 
 .check-lead {
@@ -2399,42 +2688,6 @@ onUnmounted(() => {
   font-weight: 600;
   color: var(--ink);
   margin-bottom: 8px;
-}
-
-.check-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 2px;
-  font-size: 12px;
-}
-
-.check-row .nm {
-  min-width: 90px;
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.check-row .p {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--ink-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.check-row .tag {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: var(--line-soft);
-  color: var(--ink-3);
 }
 
 .check-none {

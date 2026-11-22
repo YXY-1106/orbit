@@ -11,12 +11,18 @@ import { onMounted, onUnmounted } from 'vue'
  * 视图所在的 .main 是可滚动容器，遮罩留在里面会被裁切、
  * 并且 fixed 定位会盖住窗口外那圈透明阴影区，看起来比软件本体还大。
  */
-defineProps<{
-  /** 标题栏文字 */
-  title: string
-  /** 宽版（目标新建、检查目录等表单较多的弹窗） */
-  wide?: boolean
-}>()
+// closable 默认为 true：只有底部已有「关闭」入口的弹窗才显式关掉右上角的 ✕
+withDefaults(
+  defineProps<{
+    /** 标题栏文字 */
+    title: string
+    /** 宽版（目标新建、检查目录等表单较多的弹窗） */
+    wide?: boolean
+    /** 是否显示右上角关闭按钮；底部已有明确关闭入口的弹窗可以关掉它 */
+    closable?: boolean
+  }>(),
+  { wide: false, closable: true }
+)
 
 const emit = defineEmits<{ (e: 'close'): void }>()
 
@@ -40,7 +46,14 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
       <div class="box" :class="{ wide }">
         <div class="head">
           <h3>{{ title }}</h3>
-          <button type="button" class="mx" data-tip="关闭" aria-label="关闭" @click.stop="close">
+          <button
+            v-if="closable"
+            type="button"
+            class="mx"
+            data-tip="关闭"
+            aria-label="关闭"
+            @click.stop="close"
+          >
             ✕
           </button>
         </div>
@@ -74,7 +87,10 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   width: 460px;
   max-width: 100%;
   max-height: 100%;
-  overflow: auto;
+  /* 头尾固定、只有内容区滚动：检查目录、扫描目录这类长列表滚动时标题不跟着跑 */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -90,6 +106,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   align-items: center;
   gap: 10px;
   padding: 16px 22px;
+  flex-shrink: 0;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -118,6 +135,10 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 
 .body {
   padding: 20px 22px;
+  flex: 1;
+  /* min-height: 0 才能让 flex 子项真正滚动，否则内容会把弹窗撑高 */
+  min-height: 0;
+  overflow: auto;
 }
 
 .foot {
@@ -125,6 +146,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
   justify-content: flex-end;
   gap: 8px;
   padding: 14px 22px;
+  flex-shrink: 0;
   border-top: 1px solid var(--line-soft);
 }
 </style>
