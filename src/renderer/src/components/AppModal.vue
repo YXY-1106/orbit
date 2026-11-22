@@ -1,9 +1,15 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted } from 'vue'
+
 /**
  * 通用弹窗壳：遮罩 + 标题栏 + 内容 + 底部按钮。
  *
  * 目标、标记、倒数日这些模块的弹窗结构完全一样，
  * 抽一个壳出来，样式只维护一份；内容与底部按钮通过插槽交给调用方。
+ *
+ * 遮罩用 Teleport 挂到 .app 上，而不是留在视图里：
+ * 视图所在的 .main 是可滚动容器，遮罩留在里面会被裁切、
+ * 并且 fixed 定位会盖住窗口外那圈透明阴影区，看起来比软件本体还大。
  */
 defineProps<{
   /** 标题栏文字 */
@@ -13,31 +19,48 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'close'): void }>()
+
+/** 关闭弹窗：✕、遮罩空白处、Esc 三处入口都走这里 */
+function close(): void {
+  emit('close')
+}
+
+/** Esc 关闭：键盘操作时不用再去找 ✕ */
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape') close()
+}
+
+onMounted(() => document.addEventListener('keydown', onKeydown))
+onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div class="modal" @pointerdown.self="emit('close')">
-    <div class="box" :class="{ wide }">
-      <div class="head">
-        <h3>{{ title }}</h3>
-        <button class="mx" data-tip="关闭" aria-label="关闭" @click="emit('close')">✕</button>
-      </div>
+  <Teleport to=".app">
+    <div class="modal" @click.self="close">
+      <div class="box" :class="{ wide }">
+        <div class="head">
+          <h3>{{ title }}</h3>
+          <button type="button" class="mx" data-tip="关闭" aria-label="关闭" @click.stop="close">
+            ✕
+          </button>
+        </div>
 
-      <div class="body">
-        <slot />
-      </div>
+        <div class="body">
+          <slot />
+        </div>
 
-      <div v-if="$slots.foot" class="foot">
-        <slot name="foot" />
+        <div v-if="$slots.foot" class="foot">
+          <slot name="foot" />
+        </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
-/* 挂在应用卡片内部：遮罩覆盖整个窗口内容区，跟随圆角裁切 */
+/* 挂在应用卡片内部：遮罩只覆盖卡片、跟随圆角裁切，不盖住窗口外的阴影区 */
 .modal {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 300;
   display: flex;

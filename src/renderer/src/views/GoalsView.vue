@@ -55,6 +55,9 @@ const moreOpen = ref(false)
 /** 详情是否处于就地编辑（需求 S16：默认只读） */
 const editing = ref(false)
 
+/** 编辑态「＋ 标签」的候选浮层 */
+const labelPickerOpen = ref(false)
+
 /** 各弹窗的开关 */
 const goalModal = ref(false)
 const groupModal = ref(false)
@@ -87,7 +90,7 @@ const renameTarget = ref<GoalNode | null>(null)
 const renameValue = ref('')
 
 /** 就地编辑表单 */
-const editForm = reactive({ name: '', path: '', exam: '', note: '', labels: [] as string[] })
+const editForm = reactive({ name: '', exam: '', note: '', labels: [] as string[] })
 
 /** 新标记草稿 */
 const newLabel = reactive({ name: '', tone: 't2' as LabelTone })
@@ -356,6 +359,7 @@ async function submitGroup(): Promise<void> {
 
 /** 打开重命名弹窗 */
 function openRename(node: GoalNode): void {
+  modalError.value = ''
   moreOpen.value = false
   renameTarget.value = node
   renameValue.value = node.name
@@ -378,12 +382,12 @@ function startEdit(): void {
   const node = selected.value
   if (!node || node.kind !== 'goal') return
   editForm.name = node.name
-  editForm.path = node.path || ''
   editForm.exam = node.exam || ''
   editForm.note = node.note || ''
   editForm.labels = [...(node.labels ?? [])]
   editing.value = true
   moreOpen.value = false
+  labelPickerOpen.value = false
 }
 
 /** 结束编辑：标题、日期、备注、标记、目录一次写回 */
@@ -391,7 +395,6 @@ async function finishEdit(): Promise<void> {
   const id = selected.value?.id
   if (!id) return
   const ok = await updateGoal(id, {
-    path: editForm.path,
     exam: editForm.exam,
     note: editForm.note,
     labels: editForm.labels
@@ -401,28 +404,26 @@ async function finishEdit(): Promise<void> {
   }
   if (!ok) modalError.value = goals.error || '保存失败'
   editing.value = false
+  labelPickerOpen.value = false
 }
 
 function cancelEdit(): void {
   editing.value = false
+  labelPickerOpen.value = false
   modalError.value = ''
 }
 
-/** 编辑态切换标记 */
+/** 编辑态里还没挂上的标记：浮层只列这些，避免重复点 */
+const unusedEditLabels = computed(() =>
+  goals.labels.filter((label) => !editForm.labels.includes(label.id))
+)
+
+/** 编辑态切换标记；点候选后把浮层收起来，点 ✕ 只移除 */
 function toggleEditLabel(id: string): void {
   const i = editForm.labels.indexOf(id)
   if (i === -1) editForm.labels.push(id)
   else editForm.labels.splice(i, 1)
-}
-
-/** 编辑态里的「浏览…」：只改表单，点「完成」时一起落盘 */
-async function pickEditPath(): Promise<void> {
-  try {
-    const rel = await window.orbit.goals.pickDir(editForm.path || undefined)
-    if (rel) editForm.path = rel
-  } catch (err) {
-    modalError.value = err instanceof Error ? err.message : '选择目录失败'
-  }
+  labelPickerOpen.value = false
 }
 
 /** 更换关联目录（只改 path，ID 与其它属性不变） */
@@ -534,6 +535,8 @@ async function submitBatch(): Promise<void> {
 /* ---------- 检查目录 ---------- */
 
 async function openCheck(): Promise<void> {
+  // 上一次保存失败的提示不该带到这次弹窗里
+  modalError.value = ''
   dirCheck.value = null
   dirCheckBusy.value = true
   checkModal.value = true
@@ -541,7 +544,8 @@ async function openCheck(): Promise<void> {
     const payload = goals.nodes
       .filter((n) => n.kind === 'goal' && n.path)
       .map((n) => ({ id: n.id, name: n.name, path: n.path as string }))
-    dirCheck.value = await window.orbit.goals.checkDirs(payload)
+    // payload 由普通对象拼成，但目标可能仍带响应式引用，这里再脱一次代理保险
+    dirCheck.value = await window.orbit.goals.checkDirs(JSON.parse(JSON.stringify(payload)))
   } catch (err) {
     modalError.value = err instanceof Error ? err.message : '检查目录失败'
   } finally {
@@ -591,11 +595,7 @@ function closeMenus(): void {
   filterOpen.value = false
   sortOpen.value = false
   moreOpen.value = false
-}
-
-/** 目标日期展示：没有日期时用占位符，不装默认值 */
-function examText(node: GoalNode): string {
-  return node.exam || '未设目标日期'
+  labelPickerOpen.value = false
 }
 
 /** 卡片/详情里的倒计时文案 */
@@ -612,12 +612,19 @@ function useCount(id: string): number {
   return labelUseCount(id)
 }
 
+/** 就地编辑时按 Esc 退出，等同于放弃本次修改（ui 稿没有「取消」按钮） */
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && editing.value) cancelEdit()
+}
+
 onMounted(() => {
   document.addEventListener('pointerdown', closeMenus)
+  document.addEventListener('keydown', onKeydown)
 })
 
 onUnmounted(() => {
   document.removeEventListener('pointerdown', closeMenus)
+  document.removeEventListener('keydown', onKeydown)
 })
 </script>
 
@@ -885,23 +892,26 @@ onUnmounted(() => {
         <template v-else-if="selected">
           <div class="sd-head">
             <div class="sd-title-row">
-              <template v-if="editing">
-                <input v-model="editForm.name" class="sd-title-input" placeholder="目标名称" />
-                <button class="o-btn" @click="finishEdit">完成</button>
-                <button class="o-btn" @click="cancelEdit">取消</button>
-              </template>
-              <template v-else>
-                <span class="sd-title">{{ selected.name }}</span>
-                <button
-                  class="sd-more"
-                  data-tip="更多操作"
-                  aria-label="更多操作"
-                  @pointerdown.stop
-                  @click.stop="moreOpen = !moreOpen"
-                >
-                  ⋯
-                </button>
-              </template>
+              <input
+                v-if="editing"
+                v-model="editForm.name"
+                class="sd-title-input"
+                placeholder="目标名称"
+              />
+              <span v-else class="sd-title">{{ selected.name }}</span>
+
+              <!-- 编辑态只留「完成」，改完点它退出；Esc 也能退出（需求 S16） -->
+              <button v-if="editing" class="o-btn dark sd-done-btn" @click="finishEdit">完成</button>
+              <button
+                v-else
+                class="sd-more"
+                data-tip="更多操作"
+                aria-label="更多操作"
+                @pointerdown.stop
+                @click.stop="moreOpen = !moreOpen"
+              >
+                ⋯
+              </button>
 
               <div v-if="moreOpen && !editing" class="more-menu" @pointerdown.stop>
                 <button class="pop-item" @click="startEdit">编辑</button>
@@ -912,28 +922,37 @@ onUnmounted(() => {
               </div>
             </div>
 
+            <!-- 关联目录只读展示；更换 / 清除走「⋯」菜单，不混进就地编辑 -->
             <div class="sd-dir">
-              <template v-if="editing">
-                <input v-model="editForm.path" class="o-input" placeholder="关联目录（留空表示不关联）" />
-                <button class="o-btn" @click="pickEditPath">浏览…</button>
-              </template>
-              <template v-else>
-                <span v-if="selected.path" class="sd-path">{{ selected.path }}</span>
-                <span v-else class="sd-path none">未关联目录</span>
-              </template>
+              <span v-if="selected.path" class="sd-path">{{ selected.path }}</span>
+              <span v-else class="sd-path none">未关联目录</span>
             </div>
 
             <div class="sd-labels">
               <template v-if="editing">
+                <span v-for="id in editForm.labels" :key="id" class="lb" :class="labelOf(id).tone">
+                  {{ labelOf(id).name }}
+                  <button class="lb-x" aria-label="移除标记" @click="toggleEditLabel(id)">✕</button>
+                </span>
                 <button
-                  v-for="label in goals.labels"
-                  :key="label.id"
-                  class="lb pick"
-                  :class="[label.tone, { on: editForm.labels.includes(label.id) }]"
-                  @click="toggleEditLabel(label.id)"
+                  class="lb-add"
+                  @pointerdown.stop
+                  @click.stop="labelPickerOpen = !labelPickerOpen"
                 >
-                  {{ label.name }}
+                  ＋ 标签
                 </button>
+                <!-- 标记选择：只列还没挂上的，避免重复点 -->
+                <div v-if="labelPickerOpen" class="lb-picker" @pointerdown.stop>
+                  <button
+                    v-for="label in unusedEditLabels"
+                    :key="label.id"
+                    class="pop-item"
+                    @click="toggleEditLabel(label.id)"
+                  >
+                    {{ label.name }}
+                  </button>
+                  <div v-if="!unusedEditLabels.length" class="pop-item none">没有可添加的标记</div>
+                </div>
               </template>
               <template v-else>
                 <span
@@ -952,19 +971,28 @@ onUnmounted(() => {
             <div class="sd-card">
               <div class="cap">目标日期</div>
               <input v-if="editing" v-model="editForm.exam" type="date" class="sd-date" />
-              <div v-else class="val">{{ examText(selected) }}</div>
-              <div class="sub">距今 {{ selectedDays === null ? '—' : selectedDays }} 天</div>
+              <div v-else class="val">{{ selected.exam || '—' }}</div>
+              <div class="sub">
+                {{ selectedDays === null ? '未设目标日期' : `距今 ${selectedDays} 天` }}
+              </div>
             </div>
-            <div class="sd-card">
-              <div class="cap">关联目录<span class="chip">只读</span></div>
-              <div class="val">{{ selected.path ? '已关联' : '—' }}</div>
-              <div class="sub">{{ selected.path || '未关联目录' }}</div>
+            <div class="sd-card na">
+              <div class="cap">覆盖度<span class="chip">v2.2</span></div>
+              <div class="val">—</div>
+              <div class="sub">章节勾选后显示</div>
             </div>
-            <div class="sd-card">
-              <div class="cap">目录里的笔记</div>
-              <div class="val">{{ selectedNoteCount }}</div>
-              <div class="sub">篇 Markdown 笔记</div>
+            <div class="sd-card na">
+              <div class="cap">掌握度<span class="chip">v2.2</span></div>
+              <div class="val">—</div>
+              <div class="sub">复习卡片后计算</div>
             </div>
+          </div>
+
+          <!-- 数量统计：笔记数现算，导图与错题要等对应模块落地 -->
+          <div class="sd-counts">
+            <div class="c"><span class="n">{{ selectedNoteCount }}</span><span class="l">篇笔记</span></div>
+            <div class="c"><span class="n">—</span><span class="l">张导图</span></div>
+            <div class="c"><span class="n">—</span><span class="l">道错题</span></div>
           </div>
 
           <div class="sd-sec">
@@ -972,7 +1000,7 @@ onUnmounted(() => {
             <textarea
               v-if="editing"
               v-model="editForm.note"
-              class="o-input"
+              class="sd-note-input"
               placeholder="点击添加备注…"
             />
             <p v-else class="sd-note" :class="{ empty: !selected.note }">
@@ -1626,16 +1654,36 @@ onUnmounted(() => {
 .sd-title-input {
   flex: 1;
   min-width: 0;
-  border: 1px solid var(--line);
+  margin-left: -6px;
+  border: 1px solid transparent;
   border-radius: 6px;
-  background: var(--paper);
-  padding: 4px 8px;
+  background: transparent;
+  padding: 2px 6px;
   font-family: var(--font-sans);
   font-size: 23px;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--ink);
   outline: none;
+  transition: border-color 0.14s, background 0.14s, box-shadow 0.14s;
+}
+
+.sd-title-input:hover {
+  border-color: var(--line);
+}
+
+.sd-title-input:focus {
+  border-color: var(--ink-3);
+  background: var(--paper);
+  box-shadow: 0 0 0 3px var(--line-soft);
+}
+
+/* 编辑态右上角的「完成」 */
+.sd-done-btn {
+  margin-left: auto;
+  height: 28px;
+  font-size: 12px;
+  padding: 0 12px;
 }
 
 .sd-more {
@@ -1693,11 +1741,69 @@ onUnmounted(() => {
 }
 
 .sd-labels {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
   margin-top: 14px;
   flex-wrap: wrap;
+}
+
+/* chip 上的删除叉：平时很轻，hover 才明显 */
+.lb-x {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1;
+  padding: 0 0 0 4px;
+  opacity: 0.55;
+}
+
+.lb-x:hover {
+  opacity: 1;
+}
+
+.lb-add {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px dashed var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.lb-add:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.lb-picker {
+  position: absolute;
+  left: 0;
+  top: 26px;
+  z-index: 40;
+  min-width: 140px;
+  padding: 5px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 12px 28px rgba(10, 15, 22, 0.14);
+}
+
+.lb-picker .pop-item.none {
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.lb-picker .pop-item.none:hover {
+  background: transparent;
+  color: var(--ink-4);
 }
 
 .none-text {
@@ -1760,23 +1866,64 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
+.sd-card.na .val {
+  color: var(--ink-4);
+}
+
 .sd-date {
   width: 100%;
   height: 30px;
-  margin-top: 8px;
+  margin: 6px 0 0 -4px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   padding: 0 4px;
   font-family: var(--font-mono);
-  font-size: 15px;
+  font-size: 17px;
   color: var(--ink);
   outline: none;
   cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
 }
 
 .sd-date:hover {
   border-color: var(--line);
+}
+
+.sd-date:focus {
+  border-color: var(--ink-3);
+  background: var(--paper);
+}
+
+/* 备注输入：默认透明，聚焦才显出边框与底色 */
+.sd-note-input {
+  width: calc(100% + 20px);
+  min-height: 64px;
+  margin-left: -10px;
+  resize: vertical;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  padding: 8px 10px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--ink-2);
+  outline: none;
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.sd-note-input:hover {
+  border-color: var(--line);
+}
+
+.sd-note-input:focus {
+  border-color: var(--ink-3);
+  background: var(--paper);
+}
+
+.sd-note-input::placeholder {
+  color: var(--ink-4);
 }
 
 .sd-sec {

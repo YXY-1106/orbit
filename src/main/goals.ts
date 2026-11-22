@@ -67,7 +67,9 @@ async function listDirs(absDir: string, relDir: string, depth: number): Promise<
 
   const out: string[] = []
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.isSymbolicLink() || IGNORED.has(entry.name)) continue
+    // 以 . 开头的目录（.idea、.vscode 之类）不是笔记目录，不进候选列表
+    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+    if (IGNORED.has(entry.name)) continue
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name
     out.push(rel)
     out.push(...(await listDirs(join(absDir, entry.name), rel, depth + 1)))

@@ -116,10 +116,19 @@ export async function loadGoals(force = false): Promise<void> {
   }
 }
 
+/**
+ * 传给主进程前先脱掉 Vue 的响应式代理。
+ * 为什么：ipcRenderer.invoke 走结构化克隆，Proxy 不可克隆，
+ * 直接传会抛 "An object could not be cloned."，整份数据就保存不下来。
+ */
+function plain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
 /** 整棵树落盘；失败时把原因留在 error 上，界面提示但不回滚内存（下次保存会再写一遍） */
 async function persistTree(): Promise<boolean> {
   try {
-    const file = await window.orbit.goals.saveTree(goals.nodes)
+    const file = await window.orbit.goals.saveTree(plain(goals.nodes))
     goals.nodes = file.nodes
     return true
   } catch (err) {
@@ -131,7 +140,7 @@ async function persistTree(): Promise<boolean> {
 /** 标记字典落盘 */
 async function persistLabels(): Promise<boolean> {
   try {
-    const file = await window.orbit.goals.saveLabels(goals.labels)
+    const file = await window.orbit.goals.saveLabels(plain(goals.labels))
     goals.labels = file.labels
     return true
   } catch (err) {
@@ -143,7 +152,7 @@ async function persistLabels(): Promise<boolean> {
 /** 倒数日落盘 */
 async function persistCountdowns(): Promise<boolean> {
   try {
-    const file = await window.orbit.goals.saveCountdowns(goals.countdowns)
+    const file = await window.orbit.goals.saveCountdowns(plain(goals.countdowns))
     goals.countdowns = file.items
     return true
   } catch (err) {
