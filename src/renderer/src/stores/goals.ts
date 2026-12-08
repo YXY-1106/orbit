@@ -540,6 +540,23 @@ export function countdownSource(cd: Countdown): string {
   return goal ? `绑定目标 · ${goal.name}` : '手动'
 }
 
+/**
+ * 卡片上那组数字的三段：前缀、数字、单位。
+ * 过期写成「已过 N 天」而不是「过期」——事情发生了，只是过去了（需求 N05）。
+ * 工作台与倒数日页共用，避免两处文案越写越不一样。
+ */
+export function countdownParts(date: string | null | undefined): {
+  pre: string
+  n: string
+  u: string
+} {
+  const d = daysUntil(date)
+  if (d === null) return { pre: '', n: '—', u: '未设日期' }
+  if (d < 0) return { pre: '已过', n: String(Math.abs(d)), u: '天' }
+  if (d === 0) return { pre: '', n: '0', u: '今天' }
+  return { pre: '', n: String(d), u: '天后' }
+}
+
 /** 新增倒数日，默认落在 30 天后，用户再改日期 */
 export async function addCountdown(draft: {
   title: string

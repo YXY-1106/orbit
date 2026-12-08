@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import AppModal from '../components/AppModal.vue'
+import Select from '../components/Select.vue'
+import DatePicker from '../components/DatePicker.vue'
 import { workspace } from '../composables/useWorkspace'
 import {
   addCountdown,
   countdownDate,
+  countdownParts,
   countdownSource,
   daysUntil,
   goals,
@@ -40,6 +43,12 @@ const bindableGoals = computed(() =>
     .filter((n) => n.kind === 'goal' && n.exam)
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
 )
+
+/** Select 组件用的绑定目标选项 */
+const bindableGoalOptions = computed(() => [
+  { value: '', label: '不绑定（手填日期）' },
+  ...bindableGoals.value.map((g) => ({ value: g.id, label: `${g.name} · ${g.exam}` })),
+])
 
 /** 列表：按剩余天数升序，已过期排最后（需求 N05） */
 const list = computed(() => sortedCountdowns())
@@ -95,6 +104,17 @@ const boundGoalDate = computed(() => {
   return goal?.exam ?? null
 })
 
+/**
+ * 日期控件的值：绑定目标时以目标日期为准，和界面上显示的保持一致。
+ * 否则控件显示的是目标日期、form.date 里却还是旧值，改目标再切回来会看到过期日期。
+ */
+const dateField = computed({
+  get: () => boundGoalDate.value ?? form.date,
+  set: (v: string) => {
+    form.date = v
+  }
+})
+
 async function submit(): Promise<void> {
   formError.value = ''
   if (!form.title.trim()) {
@@ -135,14 +155,10 @@ async function del(id: string): Promise<void> {
   await removeCountdown(id)
 }
 
-/** 卡片上的大数字与单位：过期显示"已过期 N 天"（需求 N05） */
-function numOf(date: string): { n: string; u: string } {
-  const d = daysUntil(date)
-  if (d === null) return { n: '—', u: '未设日期' }
-  if (d < 0) return { n: String(Math.abs(d)), u: '天前（已过期）' }
-  if (d === 0) return { n: '0', u: '今天' }
-  return { n: String(d), u: '天后' }
-}
+/** 卡片上的大数字与单位：过期显示「已过 N 天」（需求 N05） */
+const numOf = countdownParts
+
+/** 备注固定单行省略，全文由独立的 .cd-memo-tip 在悬停时显示 */
 
 /** 卡片状态：7 天内加粗边框，已过期变浅灰 */
 function cardClass(date: string): string {
@@ -178,7 +194,7 @@ function cardClass(date: string): string {
         :class="cardClass(countdownDate(cd))"
         @click="openEdit(cd.id)"
       >
-        <div class="cd-card-top">
+        <div class="cd-card-top" :data-tip="cd.goalId ? countdownSource(cd) : null">
           <span class="cd-title">{{ cd.title }}</span>
           <button
             class="cd-del"
@@ -189,12 +205,15 @@ function cardClass(date: string): string {
             ×
           </button>
         </div>
-        <div class="cd-src">{{ countdownSource(cd) }}</div>
         <div class="cd-num">
+          <span v-if="numOf(countdownDate(cd)).pre" class="u">{{ numOf(countdownDate(cd)).pre }}</span>
           <span class="n">{{ numOf(countdownDate(cd)).n }}</span>
           <span class="u">{{ numOf(countdownDate(cd)).u }}</span>
         </div>
         <div class="cd-date">{{ countdownDate(cd) }}</div>
+        <div v-if="cd.note" class="cd-memo" :data-note="cd.note">
+          {{ cd.note }}
+        </div>
       </div>
     </div>
 
@@ -219,12 +238,7 @@ function cardClass(date: string): string {
       <div class="o-row">
         <div class="k">绑定目标</div>
         <div class="v">
-          <select v-model="form.goalId" class="o-input">
-            <option value="">不绑定（手填日期）</option>
-            <option v-for="g in bindableGoals" :key="g.id" :value="g.id">
-              {{ g.name }} · {{ g.exam }}
-            </option>
-          </select>
+          <Select v-model="form.goalId" :options="bindableGoalOptions" />
           <div class="o-hint">
             只有填了目标日期的目标可以绑定。绑定后日期以目标为准，目标改期这里自动更新。
           </div>
@@ -234,8 +248,15 @@ function cardClass(date: string): string {
       <div class="o-row">
         <div class="k">日期</div>
         <div class="v">
-          <input v-model="form.date" type="date" class="o-input" :disabled="!!form.goalId" />
-          <div v-if="boundGoalDate" class="o-hint">当前取目标日期：{{ boundGoalDate }}</div>
+          <DatePicker
+            v-model="dateField"
+            :readonly="!!form.goalId"
+            :readonly-tip="boundGoalDate ? '日期取自绑定的目标，需改请改目标日期' : ''"
+            placeholder="选择日期"
+          />
+          <div v-if="boundGoalDate" class="o-hint">
+            绑定目标后日期以目标为准，目标改期这里自动更新。当前目标日期：{{ boundGoalDate }}
+          </div>
         </div>
       </div>
 
@@ -361,18 +382,8 @@ function cardClass(date: string): string {
 }
 
 .cd-del:hover {
-  background: var(--line);
-  color: var(--ink);
-}
-
-.cd-src {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  color: var(--ink-4);
-  letter-spacing: 0.03em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  background: var(--danger);
+  color: #fff;
 }
 
 .cd-num {
@@ -398,6 +409,19 @@ function cardClass(date: string): string {
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--ink-3);
+}
+
+/* 备注固定单行省略，全文由独立的白底 tooltip 显示 */
+.cd-memo {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  cursor: help;
+  word-break: break-word;
 }
 
 /* 7 天内：加粗边框提示；已过期：数字变浅灰 */

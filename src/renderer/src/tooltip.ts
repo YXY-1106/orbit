@@ -87,3 +87,60 @@ export function installTooltip(): void {
     if (e.key === 'Escape') hide()
   })
 }
+
+/**
+ * 倒数日备注专用提示框
+ *
+ * 与上面的全站 .tip 完全独立：不走 data-tip，也不是渲染进程里的 DOM 浮层。
+ * 渲染进程只负责把备注全文和文字在视口里的位置交给主进程；主进程用一个
+ * 独立的置顶小窗口画提示，因此可以超出 Orbit 主窗口边界，窗口再小、备注再长
+ * 也不会被主窗口裁掉。
+ *
+ * 同样用事件委托：倒数日页和工作台都会重绘卡片，逐个绑定会漏。
+ */
+export function installCountdownNoteTip(): void {
+  const api = window.orbit?.countdownTip
+  if (!api) return
+
+  const DELAY = 160 // 短延迟，避免快速划过时闪烁
+  let timer: number | undefined
+  let current: HTMLElement | null = null
+
+  function show(el: HTMLElement) {
+    const text = (el.dataset.note ?? el.textContent ?? '').trim()
+    if (!text) return
+    const r = el.getBoundingClientRect()
+    current = el
+    void api.show(text, { x: r.left, y: r.top, width: r.width, height: r.height })
+  }
+
+  function hide(): void {
+    window.clearTimeout(timer)
+    current = null
+    void api.hide()
+  }
+
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target instanceof Element ? e.target.closest<HTMLElement>('.cd-memo') : null
+    if (!el || el === current) return // 同一条备注内部移动不重新计时
+    window.clearTimeout(timer)
+    current = null
+    void api.hide()
+    timer = window.setTimeout(() => show(el), DELAY)
+  })
+
+  document.addEventListener('mouseout', (e) => {
+    const el = e.target instanceof Element ? e.target.closest<HTMLElement>('.cd-memo') : null
+    if (!el) return
+    if (e.relatedTarget instanceof Node && el.contains(e.relatedTarget)) return
+    hide()
+  })
+
+  window.addEventListener('scroll', hide, true)
+  window.addEventListener('resize', hide)
+  window.addEventListener('blur', hide)
+  document.addEventListener('mousedown', hide, true)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hide()
+  })
+}

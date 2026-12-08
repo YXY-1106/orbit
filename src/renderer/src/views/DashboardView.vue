@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { workspace } from '../composables/useWorkspace'
 import {
   countdownDate,
+  countdownParts,
   daysUntil,
   goals,
   labelOf,
@@ -13,7 +14,7 @@ import {
   sortedCountdowns
 } from '../stores/goals'
 import { notes } from '../stores/notes'
-import type { RecentNote, WorkspaceNode } from '../../../shared/types'
+import type { Countdown, RecentNote, WorkspaceNode } from '../../../shared/types'
 
 /**
  * 工作台（v2.0 前的内容都在这一页）：问候、今日快览、最近笔记、
@@ -160,7 +161,7 @@ function openGoal(id: string): void {
   emit('navigate', 'goals')
 }
 
-/** 倒计时文案，和倒数日页保持一致 */
+/** 目标卡片上的倒计时：还剩几天 / 未设日期（倒数日卡片走 countdownParts） */
 function numOf(date: string | null | undefined): { n: string; u: string } {
   const d = daysUntil(date)
   if (d === null) return { n: '—', u: '未设日期' }
@@ -168,6 +169,12 @@ function numOf(date: string | null | undefined): { n: string; u: string } {
   if (d === 0) return { n: '0', u: '今天' }
   return { n: String(d), u: '天后' }
 }
+
+/** 倒数日卡片的三段数字，和倒数日页共用一份文案 */
+const cdNum = (cd: Countdown): ReturnType<typeof countdownParts> =>
+  countdownParts(countdownDate(cd))
+
+/** 倒数日备注固定单行省略，全文由独立的 .cd-memo-tip 在悬停时显示 */
 
 /** 笔记所在目录：顶层文件没有目录，显示「根目录」 */
 function dirText(dir: string): string {
@@ -285,10 +292,14 @@ function dirText(dir: string): string {
       >
         <div class="cd-title">{{ cd.title }}</div>
         <div class="cd-num">
-          <span class="n">{{ numOf(countdownDate(cd)).n }}</span>
-          <span class="u">{{ numOf(countdownDate(cd)).u }}</span>
+          <span v-if="cdNum(cd).pre" class="u">{{ cdNum(cd).pre }}</span>
+          <span class="n">{{ cdNum(cd).n }}</span>
+          <span class="u">{{ cdNum(cd).u }}</span>
         </div>
         <div class="cd-date">{{ countdownDate(cd) }}</div>
+        <div v-if="cd.note" class="cd-memo" :data-note="cd.note">
+          {{ cd.note }}
+        </div>
       </div>
     </div>
     <div v-else class="empty-line">还没有倒数日。到「倒数日」页新建一条，或绑定一个目标。</div>
@@ -698,6 +709,19 @@ function dirText(dir: string): string {
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--ink-3);
+}
+
+/* 备注固定单行省略，全文由独立的白底 tooltip 显示 */
+.cd-memo {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  cursor: help;
+  word-break: break-word;
 }
 
 .cd-card.soon {

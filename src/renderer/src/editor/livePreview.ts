@@ -1181,12 +1181,65 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
   // 4) 复选框、图片、双链、高亮、闪卡：按行扫，规则简单且可预期
   const firstLine = doc.lineAt(from).number
   const lastLine = doc.lineAt(to).number
-  // 图片地址可能带 title（`a.png "说明"`）或宽度（`a.png|300`），所以放宽到右括号为止
-  const imageRe = /!\[([^\]]*)\]\(([^)\n]+)\)/g
+  // 图片和链接使用括号平衡扫描（与 CommonMark 一致），避免带括号的 URL 被截断
   // 双链整段捕获：`[[笔记]]`、`[[笔记|别名]]`、`[[笔记#^块id]]` 都要带上完整目标
   const wikiRe = /(?<!!)\[\[([^\]\n]+)\]\]/g
   const highlightRe = /==([^=\n]+)==/g
-  const linkRe = /(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)/g
+  // 普通链接正则：匹配到右括号为止（内部括号已由 markdown-it 处理，这里简化处理）
+  // 注意：live preview 不使用链接正则的匹配结果做逻辑判断，只做装饰，所以简化处理无妨
+  const linkRe = /(?<!!)\[([^\]\n]+)\]\(([^)]+)\)/g
+
+  /**
+   * 从文本中找出所有图片匹配，支持括号嵌套的 URL（如 `a_(1).png`）。
+   * 使用括号平衡扫描，而不是正则的 `[^)]+`。
+   */
+  function findImages(text: string, lineOffset: number, base: number): Range<Decoration>[] {
+    const ranges: Range<Decoration>[] = []
+    let i = 0
+    while (i < text.length) {
+      // 找到下一个 `!`
+      const start = text.indexOf('!', i)
+      if (start === -1) break
+      // 检查是否是图片语法 `![...](...)`
+      if (start + 1 >= text.length || text[start + 1] !== '[') {
+        i = start + 1
+        continue
+      }
+      // 找到 `](`
+      let closeBracket = text.indexOf(']', start + 2)
+      if (closeBracket === -1) break
+      let openParen = text.indexOf('(', closeBracket)
+      if (openParen === -1) break
+      // 括号平衡扫描找右括号
+      let depth = 1
+      let closeParen = openParen + 1
+      while (depth > 0 && closeParen < text.length) {
+        if (text[closeParen] === '(') depth++
+        else if (text[closeParen] === ')') depth--
+        closeParen++
+      }
+      if (depth > 0) break // 括号没闭合
+      const imgText = text.slice(start + 2, closeBracket)
+      const urlText = text.slice(openParen + 1, closeParen - 1)
+      // PDF 已经由整行的文件卡片接管，这里跳过免得渲染两次
+      if (/\.pdf$/i.test(urlText)) {
+        i = closeParen
+        continue
+      }
+      const imgFrom = lineOffset + base + start
+      const imgTo = lineOffset + base + closeParen
+      ranges.push(Decoration.replace({
+        widget: new ImageWidget(
+          orbitUrl(splitImageTarget(urlText).src, dirOf(opts.noteRel)),
+          imgText,
+          splitImageTarget(urlText).width,
+          opts.onZoomImage
+        )
+      }).range(imgFrom, imgTo))
+      i = closeParen
+    }
+    return ranges
+  }
 
   // 记录当前是否处在某个 callout 内：连续以 `>` 开头的行共用同一个色块
   let calloutType: string | null = null

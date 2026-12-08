@@ -20,7 +20,7 @@ const current = ref('dashboard')
 /** 拖动侧栏分隔条期间置位，用来关掉侧栏的宽度过渡动画（否则拖动会追不上指针） */
 const sidebarResizing = ref(false)
 
-/** 最大化时去掉外阴影留出的边距，让卡片贴满屏幕 */
+/** 最大化时去掉圆角和阴影，让窗口贴满屏幕 */
 const maximized = ref(false)
 
 type ModalMode = 'startup' | 'switch' | 'create' | 'claim'
@@ -217,9 +217,7 @@ function openInExplorer() {
 
 /* ------------------------------------------------------------------
    窗口缩放
-   透明无边框窗口的原生缩放区在窗口真实边缘，而可见卡片还往里缩了 32px，
-   用户抓到的是卡片边、抓不到窗口边。这里在卡片可见边缘放一圈透明手柄，
-   按下后把屏幕坐标发给主进程换算 bounds，实现"抓到哪就能从哪缩放"。
+   原生阴影窗口的缩放热区在卡片四周，用户可以直接从卡片边缘开始拖拽。
    ------------------------------------------------------------------ */
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 const RESIZE_DIRS: ResizeDir[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
@@ -247,12 +245,12 @@ function endResize() {
 </script>
 
 <template>
-  <!-- shell 负责留出画阴影的空间；最大化时收掉 -->
+  <!-- 最大化时圆角和阴影自动收掉 -->
   <div class="shell" :class="{ maxed: maximized }">
     <!-- 侧栏宽度用 CSS 变量下发，SideBar 内部的 min-width 也跟着走 -->
     <div
       class="app"
-      :class="{ collapsed: layout.sidebarCollapsed, resizing: sidebarResizing }"
+      :class="{ collapsed: layout.sidebarCollapsed, resizing: sidebarResizing, shadow: !maximized }"
       :style="{ '--sidebar-w': `${layout.sidebarWidth}px` }"
     >
       <TitleBar
@@ -292,7 +290,7 @@ function endResize() {
         </main>
       </div>
 
-      <!-- 弹窗挂在应用卡片内部：遮罩只覆盖卡片、跟随圆角裁切，不会盖住窗口外的阴影区 -->
+      <!-- 弹窗挂在应用卡片内部：遮罩只覆盖卡片、跟随圆角裁切 -->
       <WorkspaceModal
         v-if="modal"
         :mode="modal"
@@ -316,7 +314,7 @@ function endResize() {
       />
     </div>
 
-    <!-- 卡片可见边缘的缩放手柄（最大化时隐藏） -->
+    <!-- 窗口边缘的缩放手柄（最大化时隐藏） -->
     <template v-if="!maximized">
       <div
         v-for="dir in RESIZE_DIRS"
@@ -336,14 +334,8 @@ function endResize() {
 .shell {
   position: relative;
   height: 100%;
-  padding: var(--window-margin);
   display: flex;
   box-sizing: border-box;
-  transition: padding 0.18s ease;
-}
-
-.shell.maxed {
-  padding: 0;
 }
 
 .app {
@@ -357,14 +349,19 @@ function endResize() {
   border-radius: var(--radius);
   border: 1px solid rgba(10, 15, 22, 0.08);
   overflow: hidden;
-  /* 三层阴影，按 ui.html 的层次来。
-     最大一层向下延伸约 28px（blur 48/2 + spread -16 + offset 20），
-     所以 --window-margin 必须 ≥ 32px 才不会被裁掉。 */
-  box-shadow:
-    0 1px 3px rgba(10, 15, 22, 0.05),
+  box-shadow: 0 1px 3px rgba(10, 15, 22, 0.05),
     0 10px 24px rgba(10, 15, 22, 0.1),
     0 20px 48px -16px rgba(10, 15, 22, 0.18);
   transition: border-radius 0.18s ease, box-shadow 0.18s ease;
+}
+
+.shell.maxed .app,
+.app.shadow {
+  border-radius: var(--radius);
+  border-color: rgba(10, 15, 22, 0.08);
+  box-shadow: 0 1px 3px rgba(10, 15, 22, 0.05),
+    0 10px 24px rgba(10, 15, 22, 0.1),
+    0 20px 48px -16px rgba(10, 15, 22, 0.18);
 }
 
 .shell.maxed .app {
@@ -390,72 +387,72 @@ function endResize() {
   overflow: auto;
 }
 
-/* 缩放热区：主要落在卡片外的留白里，只向卡片内吃 1px，避免挡住内容与滚动条 */
 .rz {
   position: absolute;
   z-index: 20;
   -webkit-app-region: no-drag;
 }
 
+/* 缩放热区：窗口边缘四周 */
 .rz-n {
-  top: calc(var(--window-margin) - 11px);
-  left: calc(var(--window-margin) + 14px);
-  right: calc(var(--window-margin) + 14px);
+  top: -8px;
+  left: 8px;
+  right: 8px;
   height: 12px;
   cursor: n-resize;
 }
 
 .rz-s {
-  bottom: calc(var(--window-margin) - 11px);
-  left: calc(var(--window-margin) + 14px);
-  right: calc(var(--window-margin) + 14px);
+  bottom: -8px;
+  left: 8px;
+  right: 8px;
   height: 12px;
   cursor: s-resize;
 }
 
 .rz-w {
-  left: calc(var(--window-margin) - 11px);
-  top: calc(var(--window-margin) + 14px);
-  bottom: calc(var(--window-margin) + 14px);
+  left: -8px;
+  top: 8px;
+  bottom: 8px;
   width: 12px;
   cursor: w-resize;
 }
 
 .rz-e {
-  right: calc(var(--window-margin) - 11px);
-  top: calc(var(--window-margin) + 14px);
-  bottom: calc(var(--window-margin) + 14px);
+  right: -8px;
+  top: 8px;
+  bottom: 8px;
   width: 12px;
   cursor: e-resize;
 }
 
 .rz-nw {
-  left: calc(var(--window-margin) - 16px);
-  top: calc(var(--window-margin) - 16px);
+  left: -8px;
+  top: -8px;
   width: 18px;
   height: 18px;
   cursor: nwse-resize;
 }
 
 .rz-ne {
-  right: calc(var(--window-margin) - 16px);
-  top: calc(var(--window-margin) - 16px);
+  right: -8px;
+  top: -8px;
   width: 18px;
   height: 18px;
   cursor: nesw-resize;
 }
 
 .rz-sw {
-  left: calc(var(--window-margin) - 16px);
-  bottom: calc(var(--window-margin) - 16px);
+  left: -8px;
+  bottom: -8px;
   width: 18px;
   height: 18px;
   cursor: nesw-resize;
 }
 
 .rz-se {
-  right: calc(var(--window-margin) - 16px);
-  bottom: calc(var(--window-margin) - 16px);
+  right: -8px;
+  bottom: -8px;
   width: 18px;
   height: 18px;
   cursor: nwse-resize;

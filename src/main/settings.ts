@@ -33,7 +33,14 @@ function defaults(): AppSettings {
     recentWorkspaces: [],
     lastWorkspace: null,
     skipWorkspacePrompt: false,
-    defaultWorkspaceDir: defaultWorkspaceDir()
+    defaultWorkspaceDir: defaultWorkspaceDir(),
+    startupPage: 'restore',
+    theme: 'light',
+    rememberWindowPos: true,
+    sidebarDefaultExpanded: true,
+    windowOpacity: 85,
+    windowLevel: 'alwaysOnTop',
+    autoLaunch: false,
   }
 }
 

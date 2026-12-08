@@ -696,8 +696,8 @@ defineExpose({ focusLine, buildExportHtml, openFind })
 }
 
 .findbar .fb-x:hover {
-  background: var(--line);
-  color: var(--ink);
+  background: var(--danger);
+  color: #fff;
 }
 
 .editor-wrap {

@@ -1160,8 +1160,8 @@ onUnmounted(() => {
 }
 
 .tab .x:hover {
-  background: var(--line);
-  color: var(--ink);
+  background: var(--danger);
+  color: #fff;
 }
 
 .editor-bar {
@@ -1331,16 +1331,9 @@ onUnmounted(() => {
   flex: 1;
 }
 
-.flash-bar button {
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--paper);
-  color: var(--ink-2);
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  cursor: pointer;
+.flash-bar button:hover {
+  background: var(--danger);
+  color: #fff;
 }
 
 .editor-row {
@@ -1549,7 +1542,7 @@ onUnmounted(() => {
 }
 
 .mi.danger {
-  color: var(--ink);
+  color: var(--danger);
   font-weight: 600;
 }
 

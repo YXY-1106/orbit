@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AppModal from '../components/AppModal.vue'
+import Select from '../components/Select.vue'
+import DatePicker from '../components/DatePicker.vue'
 import { workspace } from '../composables/useWorkspace'
 import {
   addLabel,
@@ -47,10 +49,9 @@ const collapsed = ref<Set<string>>(new Set())
 const dragId = ref<string | null>(null)
 const dropTarget = ref<{ id: string; zone: 'top' | 'bottom' | 'into' } | null>(null)
 
-/** 工具栏下拉：筛选 / 排序 / 详情「⋯」 */
+/** 工具栏下拉：筛选 / 排序 */
 const filterOpen = ref(false)
 const sortOpen = ref(false)
-const moreOpen = ref(false)
 
 /** 详情是否处于就地编辑（需求 S16：默认只读） */
 const editing = ref(false)
@@ -85,9 +86,12 @@ const goalForm = reactive({
 /** 新建分组表单 */
 const groupForm = reactive({ name: '', parentId: '' })
 
-/** 重命名弹窗：分组与目标共用（目标的改名也走这里以外的地方） */
-const renameTarget = ref<GoalNode | null>(null)
-const renameValue = ref('')
+/** 重命名：直接挂在左侧树的目标标题位置上，不再弹窗打断操作 */
+const renamingId = ref<string | null>(null)
+const renameDraft = ref('')
+const renameInput = ref<HTMLInputElement | null>(null)
+/** Enter 提交后输入框会被移除，blur 可能再触发一次，这里保证只提交一次 */
+let renameFinished = false
 
 /** 就地编辑表单 */
 const editForm = reactive({ name: '', exam: '', note: '', labels: [] as string[] })
@@ -117,9 +121,75 @@ const deleteDirOptions = computed(() => {
   return node.kind === 'goal' && node.path ? [node.path] : []
 })
 
+/** 右键菜单状态 */
+interface CtxMenuState {
+  visible: boolean
+  x: number
+  y: number
+  target: GoalNode | null
+  type: 'row' | 'detail'
+}
+
+const ctxMenu = reactive<CtxMenuState>({
+  visible: false,
+  x: 0,
+  y: 0,
+  target: null,
+  type: 'row'
+})
+
+/** 显示行尾更多按钮的菜单（左侧树中的更多） */
+function showRowMenu(e: PointerEvent, node: GoalNode): void {
+  e.stopPropagation()
+  // 短暂延迟后再显示，避免点击立即触发的冲突
+  setTimeout(() => {
+    ctxMenu.x = e.clientX
+    ctxMenu.y = e.clientY
+    ctxMenu.target = node
+    ctxMenu.type = 'row'
+    ctxMenu.visible = true
+  }, 0)
+}
+
+/** 显示目标详情更多按钮的菜单（右侧详情中的更多） */
+function showDetailMenu(e: PointerEvent, node: GoalNode): void {
+  e.stopPropagation()
+  // 必须在 setTimeout 外先保存 currentTarget：事件派发结束后 currentTarget 会被置空，
+  // 回调里再取就是 null，菜单永远弹不出来
+  const btn = e.currentTarget as HTMLElement
+  setTimeout(() => {
+    const rect = btn.getBoundingClientRect()
+    // 菜单弹在按钮下方，右缘与按钮右缘对齐，避免被窗口右边界裁掉
+    const menuWidth = 186
+    ctxMenu.x = Math.max(8, rect.right - menuWidth)
+    ctxMenu.y = rect.bottom + 6
+    ctxMenu.target = node
+    ctxMenu.type = 'detail'
+    ctxMenu.visible = true
+  }, 0)
+}
+
+/** 显示右键菜单 */
+function showContextMenu(e: PointerEvent, node: GoalNode): void {
+  e.preventDefault()
+  showRowMenu(e, node)
+}
+
+/** 隐藏右键菜单 */
+function hideContextMenu(): void {
+  ctxMenu.visible = false
+}
+
 /* ------------------------------------------------------------------
    读取与状态
    ------------------------------------------------------------------ */
+
+/** 在文件管理器中显示目标目录 */
+function revealInFileManager(node: GoalNode): void {
+  if (node.path) {
+    void window.orbit.goals.revealInFileManager(node.path)
+  }
+}
 
 onMounted(() => {
   void loadGoals()
@@ -184,6 +254,12 @@ const groupOptions = computed(() => {
   return out
 })
 
+/** Select 组件用的选项：在 groupOptions 前加「顶层」兜底项 */
+const groupSelectOptions = computed(() => [
+  { value: '', label: '顶层' },
+  ...groupOptions.value.map((g) => ({ value: g.id, label: g.label })),
+])
+
 /** 当前选中节点；数据被替换后重新计算，避免拿到旧对象 */
 const selected = computed(() => findNode(goals.selectedId))
 
@@ -225,7 +301,7 @@ function toggleGroup(id: string): void {
 function select(node: GoalNode): void {
   goals.selectedId = node.id
   editing.value = false
-  moreOpen.value = false
+  hideContextMenu()
 }
 
 /** 网格里点卡片：切回树视图并选中，详情才有地方显示 */
@@ -361,24 +437,87 @@ async function submitGroup(): Promise<void> {
   if (groupForm.parentId) collapsed.value.delete(groupForm.parentId)
 }
 
-/** 打开重命名弹窗 */
-function openRename(node: GoalNode): void {
-  modalError.value = ''
-  moreOpen.value = false
-  renameTarget.value = node
-  renameValue.value = node.name
+/**
+ * 开始就地重命名：把名称抄进草稿，光标落到标题位置的输入框里。
+ * 与笔记模块一致，选中原名，直接敲键盘就能覆盖。
+ */
+function startRename(node: GoalNode): void {
+  hideContextMenu()
+
+  // 节点可能被收在分组里或筛掉了：先让它可见，否则输入框没有地方渲染
+  let parentId = node.parent
+  let guard = 0
+  while (parentId && guard < 20) {
+    collapsed.value.delete(parentId)
+    parentId = findNode(parentId)?.parent ?? null
+    guard += 1
+  }
+  collapsed.value = new Set(collapsed.value)
+  if (!rows.value.some((row) => row.node.id === node.id)) setFilter('all')
+
+  renameFinished = false
+  renamingId.value = node.id
+  renameDraft.value = node.name
+  void nextTick(() => {
+    renameInput.value?.focus()
+    renameInput.value?.select()
+  })
+}
+
+/** v-for 里的 ref 会收集成数组，用函数 ref 只拿当前那一个输入框 */
+function setRenameInput(el: unknown): void {
+  renameInput.value = (el as HTMLInputElement) || null
 }
 
 /** 提交重命名：稳定 ID 不变，笔记与关联都不受影响 */
-async function submitRename(): Promise<void> {
-  const node = renameTarget.value
-  if (!node) return
-  const ok = await renameNode(node.id, renameValue.value)
+async function commitRename(): Promise<void> {
+  if (renameFinished) return
+  renameFinished = true
+
+  const id = renamingId.value
+  const name = renameDraft.value.trim()
+  renamingId.value = null
+  if (!id) return
+
+  // 空名视为放弃，保留原名
+  if (!name) return
+  const node = findNode(id)
+  if (!node || node.name === name) return
+
+  const ok = await renameNode(id, name)
+  // 失败时把输入框放回去，让用户改个名字再试
   if (!ok) {
     modalError.value = goals.error || '重命名失败'
-    return
+    renameFinished = false
+    renamingId.value = id
+    renameDraft.value = name
+    void nextTick(() => {
+      renameInput.value?.focus()
+      renameInput.value?.select()
+    })
   }
-  renameTarget.value = null
+}
+
+/** 放弃本次改名（Esc 或点空白） */
+function cancelRename(): void {
+  if (renameFinished) return
+  renameFinished = true
+  renamingId.value = null
+}
+
+/**
+ * 输入框里的回车 / Esc。
+ * 中文输入法还在选词时按回车只是上屏，不能当成提交，否则名字会被截断。
+ */
+function onRenameKeydown(e: KeyboardEvent): void {
+  if (e.isComposing || e.keyCode === 229) return
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    void commitRename()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    cancelRename()
+  }
 }
 
 /** 进入就地编辑：把当前值抄进表单（需求 S16） */
@@ -390,7 +529,7 @@ function startEdit(): void {
   editForm.note = node.note || ''
   editForm.labels = [...(node.labels ?? [])]
   editing.value = true
-  moreOpen.value = false
+  hideContextMenu()
   labelPickerOpen.value = false
 }
 
@@ -434,7 +573,6 @@ function toggleEditLabel(id: string): void {
 async function changePath(): Promise<void> {
   const node = selected.value
   if (!node || node.kind !== 'goal') return
-  moreOpen.value = false
   try {
     const rel = await window.orbit.goals.pickDir(node.path || undefined)
     if (rel) await updateGoal(node.id, { path: rel })
@@ -447,13 +585,12 @@ async function changePath(): Promise<void> {
 async function clearPath(): Promise<void> {
   const node = selected.value
   if (!node) return
-  moreOpen.value = false
   await updateGoal(node.id, { path: null })
+  hideContextMenu()
 }
 
 /** 删除入口：先弹二次确认，确认框里可勾选同时删除目录 */
 function askDelete(node: GoalNode | null = selected.value): void {
-  moreOpen.value = false
   if (!node) return
   pendingDelete.value = node
 }
@@ -741,13 +878,6 @@ function applySort(mode: 'name' | 'date'): void {
   sortOpen.value = false
 }
 
-function closeMenus(): void {
-  filterOpen.value = false
-  sortOpen.value = false
-  moreOpen.value = false
-  labelPickerOpen.value = false
-}
-
 /** 卡片/详情里的倒计时文案 */
 function daysText(date: string | null | undefined): { num: string; unit: string } {
   const d = daysUntil(date)
@@ -762,24 +892,136 @@ function useCount(id: string): number {
   return labelUseCount(id)
 }
 
-/** 就地编辑时按 Esc 退出，等同于放弃本次修改（ui 稿没有「取消」按钮） */
+/**
+ * 全局快捷键。
+ * F2：对当前选中的分组 / 目标就地改名（输入框里按 F2 不触发）；
+ * Esc：先退出改名，再退出详情编辑，最后收起菜单。
+ */
 function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && editing.value) cancelEdit()
+  const target = e.target as HTMLElement | null
+  const typing =
+    !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+
+  if (e.key === 'Escape') {
+    if (renamingId.value) cancelRename()
+    else if (editing.value) cancelEdit()
+    else if (ctxMenu.visible) hideContextMenu()
+    return
+  }
+
+  if (typing) return
+
+  if (e.key === 'F2' && goals.view === 'tree') {
+    const node = findNode(goals.selectedId)
+    if (!node) return
+    e.preventDefault()
+    startRename(node)
+  }
+}
+
+/** 点击菜单外任意位置时收起右键 / 更多菜单（参照 ui.html 的 pickMenu 关闭逻辑） */
+function onDocPointerdown(e: PointerEvent): void {
+  if (!ctxMenu.visible) return
+  // 点在菜单里面：交给菜单项自己的 click 处理，这里不抢
+  if ((e.target as Element).closest?.('.ctx-menu')) return
+  hideContextMenu()
 }
 
 onMounted(() => {
-  document.addEventListener('pointerdown', closeMenus)
   document.addEventListener('keydown', onKeydown)
+  document.addEventListener('pointerdown', onDocPointerdown)
 })
 
 onUnmounted(() => {
-  document.removeEventListener('pointerdown', closeMenus)
   document.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('pointerdown', onDocPointerdown)
 })
 </script>
 
 <template>
   <div class="goals">
+    <!-- 目标右键菜单（左侧树中的更多） -->
+    <div
+      v-if="ctxMenu.visible && ctxMenu.type === 'row'"
+      class="ctx-menu"
+      :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
+      @click.stop
+    >
+      <button class="ctx-item" @click="openGoalModal(ctxMenu.target?.kind === 'group' ? ctxMenu.target!.id : null); ctxMenu.visible = false">
+        在此新建目标
+      </button>
+      <button class="ctx-item" @click="openGroupModal(ctxMenu.target?.kind === 'group' ? ctxMenu.target!.id : null); ctxMenu.visible = false">
+        在此新建分组
+      </button>
+      <div class="ctx-sep" />
+      <button class="ctx-item" @click="startRename(ctxMenu.target!); ctxMenu.visible = false">
+        重命名
+        <span class="hk">F2</span>
+      </button>
+      <button
+        v-if="ctxMenu.target?.kind === 'goal'"
+        class="ctx-item"
+        @click="changePath(); ctxMenu.visible = false"
+      >
+        关联目录…
+      </button>
+      <div class="ctx-sep" />
+      <button
+        v-if="ctxMenu.target?.kind === 'goal'"
+        class="ctx-item"
+        @click="revealInFileManager(ctxMenu.target!); ctxMenu.visible = false"
+      >
+        在文件管理器中显示
+      </button>
+      <div class="ctx-sep" />
+      <button
+        class="ctx-item danger"
+        @click="askDelete(ctxMenu.target!); ctxMenu.visible = false"
+      >
+        删除
+        <span class="hk">Del</span>
+      </button>
+    </div>
+
+    <!-- 目标详情更多菜单（右侧详情中的更多） -->
+    <div
+      v-if="ctxMenu.visible && ctxMenu.type === 'detail'"
+      class="ctx-menu"
+      :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
+      @click.stop
+    >
+      <button class="ctx-item" @click="startEdit(); ctxMenu.visible = false">
+        编辑
+      </button>
+      <button
+        v-if="ctxMenu.target?.path"
+        class="ctx-item"
+        @click="changePath(); ctxMenu.visible = false"
+      >
+        更换关联目录…
+      </button>
+      <button
+        v-else
+        class="ctx-item"
+        @click="changePath(); ctxMenu.visible = false"
+      >
+        关联目录…
+      </button>
+      <button
+        v-if="ctxMenu.target?.path"
+        class="ctx-item"
+        @click="clearPath(); ctxMenu.visible = false"
+      >
+        清除关联
+      </button>
+      <div class="ctx-sep" />
+      <button
+        class="ctx-item danger"
+        @click="askDelete(ctxMenu.target!); ctxMenu.visible = false"
+      >
+        删除
+      </button>
+    </div>
     <!-- ---------- 工具条 ---------- -->
     <div class="bar">
       <button
@@ -931,8 +1173,9 @@ onUnmounted(() => {
               }
             ]"
             :style="{ paddingLeft: `${6 + row.depth * 14}px` }"
-            draggable="true"
+            :draggable="renamingId === row.node.id ? 'false' : 'true'"
             @click="select(row.node)"
+            @contextmenu="($event) => showContextMenu($event, row.node)"
             @dragstart="onDragStart($event, row.node)"
             @dragover="onDragOver($event, row.node)"
             @dragleave="onDragLeave(row.node)"
@@ -949,9 +1192,22 @@ onUnmounted(() => {
             </span>
             <span v-else class="tw-dot" />
 
-            <span class="nm">{{ row.node.name }}</span>
+            <!-- 就地重命名：输入框直接顶替标题，回车提交、Esc 放弃、失焦也算提交 -->
+            <input
+              v-if="renamingId === row.node.id"
+              :ref="setRenameInput"
+              v-model="renameDraft"
+              class="rename-input"
+              spellcheck="false"
+              @click.stop
+              @dblclick.stop
+              @pointerdown.stop
+              @keydown="onRenameKeydown"
+              @blur="commitRename"
+            />
+            <span v-else class="nm">{{ row.node.name }}</span>
 
-            <span v-if="row.node.kind === 'goal'" class="st-meta">
+            <span v-if="row.node.kind === 'goal' && renamingId !== row.node.id" class="st-meta">
               <span
                 v-for="id in row.node.labels ?? []"
                 :key="id"
@@ -960,6 +1216,18 @@ onUnmounted(() => {
                 >{{ labelOf(id).name }}</span
               >
             </span>
+
+            <!-- 行尾更多按钮 -->
+            <button
+              v-if="renamingId !== row.node.id"
+              class="row-more"
+              data-tip="更多操作"
+              aria-label="更多操作"
+              @pointerdown.stop
+              @click.stop="showRowMenu($event, row.node)"
+            >
+              ‧‧‧
+            </button>
           </div>
 
           <div v-if="!rows.length" class="st-empty">
@@ -995,15 +1263,9 @@ onUnmounted(() => {
           <div class="sd-head">
             <div class="sd-title-row">
               <span class="sd-title">{{ selected.name }}</span>
-              <button class="sd-more" data-tip="更多操作" aria-label="更多操作" @pointerdown.stop @click.stop="moreOpen = !moreOpen">
+              <button class="sd-more" data-tip="更多操作" aria-label="更多操作" @pointerdown.stop @click.stop="showRowMenu($event, selected)">
                 ⋯
               </button>
-              <div v-if="moreOpen" class="more-menu" @pointerdown.stop>
-                <button class="pop-item" @click="openRename(selected)">重命名</button>
-                <button class="pop-item" @click="openGroupModal(selected.id)">新建子分组</button>
-                <button class="pop-item" @click="openGoalModal(selected.id)">在此分组新建目标</button>
-                <button class="pop-item danger" @click="askDelete()">删除分组</button>
-              </div>
             </div>
             <div class="sd-path">{{ groupStats.goals }} 个目标 · {{ groupStats.groups }} 个子分组</div>
           </div>
@@ -1058,18 +1320,10 @@ onUnmounted(() => {
                 data-tip="更多操作"
                 aria-label="更多操作"
                 @pointerdown.stop
-                @click.stop="moreOpen = !moreOpen"
+                @click.stop="showDetailMenu($event, selected)"
               >
                 ⋯
               </button>
-
-              <div v-if="moreOpen && !editing" class="more-menu" @pointerdown.stop>
-                <button class="pop-item" @click="startEdit">编辑</button>
-                <button class="pop-item" @click="openRename(selected)">重命名</button>
-                <button class="pop-item" @click="changePath">更换关联目录</button>
-                <button v-if="selected.path" class="pop-item" @click="clearPath">清除关联</button>
-                <button class="pop-item danger" @click="askDelete()">删除目标</button>
-              </div>
             </div>
 
             <!-- 关联目录只读展示；更换 / 清除走「⋯」菜单，不混进就地编辑 -->
@@ -1120,7 +1374,13 @@ onUnmounted(() => {
           <div class="sd-cards">
             <div class="sd-card">
               <div class="cap">目标日期</div>
-              <input v-if="editing" v-model="editForm.exam" type="date" class="sd-date" />
+              <DatePicker
+                v-if="editing"
+                v-model="editForm.exam"
+                size="sm"
+                class="sd-dp"
+                placeholder="未设日期"
+              />
               <div v-else class="val">{{ selected.exam || '—' }}</div>
               <div class="sub">
                 {{ selectedDays === null ? '未设目标日期' : `距今 ${selectedDays} 天` }}
@@ -1213,10 +1473,7 @@ onUnmounted(() => {
       <div class="o-row">
         <div class="k">所属分组</div>
         <div class="v">
-          <select v-model="goalForm.parentId" class="o-input">
-            <option value="">顶层</option>
-            <option v-for="g in groupOptions" :key="g.id" :value="g.id">{{ g.label }}</option>
-          </select>
+          <Select v-model="goalForm.parentId" :options="groupSelectOptions" />
         </div>
       </div>
       <div class="o-row">
@@ -1266,7 +1523,10 @@ onUnmounted(() => {
       </div>
       <div class="o-row">
         <div class="k">目标日期</div>
-        <div class="v"><input v-model="goalForm.exam" type="date" class="o-input" /></div>
+        <div class="v">
+          <DatePicker v-model="goalForm.exam" placeholder="未设日期" />
+          <div class="o-hint">可以不填；填了之后目标列表和倒数日都会用到这个日期。</div>
+        </div>
       </div>
       <div class="o-row">
         <div class="k">备注</div>
@@ -1289,10 +1549,7 @@ onUnmounted(() => {
       <div class="o-row">
         <div class="k">上级分组</div>
         <div class="v">
-          <select v-model="groupForm.parentId" class="o-input">
-            <option value="">顶层</option>
-            <option v-for="g in groupOptions" :key="g.id" :value="g.id">{{ g.label }}</option>
-          </select>
+          <Select v-model="groupForm.parentId" :options="groupSelectOptions" />
         </div>
       </div>
       <div class="o-hint">分组只用来归类，可以任意嵌套，不带目标元数据。</div>
@@ -1309,11 +1566,11 @@ onUnmounted(() => {
       <div v-if="goals.labels.length" class="lb-list">
         <div v-for="label in goals.labels" :key="label.id" class="lb-row">
           <input v-model="label.name" class="o-input nm-input" @change="saveLabelRow(label)" />
-          <select v-model="label.tone" class="o-input tone-input" @change="saveLabelRow(label)">
-            <option value="t1">深</option>
-            <option value="t2">中</option>
-            <option value="t3">浅</option>
-          </select>
+          <Select
+            v-model="label.tone"
+            :options="[{ value: 't1', label: '深' }, { value: 't2', label: '中' }, { value: 't3', label: '浅' }]"
+            @update:model-value="saveLabelRow(label)"
+          />
           <span class="use">{{ useCount(label.id) }} 个目标</span>
           <button class="o-btn" @click="removeLabelRow(label)">删除</button>
         </div>
@@ -1322,11 +1579,10 @@ onUnmounted(() => {
 
       <div class="lb-add-row">
         <input v-model="newLabel.name" class="o-input" placeholder="新标记名称" @keyup.enter="submitNewLabel" />
-        <select v-model="newLabel.tone" class="o-input tone-input">
-          <option value="t1">深</option>
-          <option value="t2">中</option>
-          <option value="t3">浅</option>
-        </select>
+        <Select
+          v-model="newLabel.tone"
+          :options="[{ value: 't1', label: '深' }, { value: 't2', label: '中' }, { value: 't3', label: '浅' }]"
+        />
         <button class="o-btn dark" @click="submitNewLabel">添加</button>
       </div>
       <div class="o-hint">改名或删除一处生效，所有引用它的目标同步变化。</div>
@@ -1340,10 +1596,10 @@ onUnmounted(() => {
     <AppModal v-if="batchModal" title="批量选择目录" wide @close="batchModal = false">
       <div class="batch-bar">
         <input v-model="dirFilter" class="o-input" placeholder="过滤目录…" />
-        <select v-model="dirSort" class="o-input sort-select" aria-label="排序方式">
-          <option value="asc">名称 A → Z</option>
-          <option value="desc">名称 Z → A</option>
-        </select>
+        <Select
+          v-model="dirSort"
+          :options="[{ value: 'asc', label: '名称 A → Z' }, { value: 'desc', label: '名称 Z → A' }]"
+        />
       </div>
 
       <!-- 目录按层级缩进展示：父级可以收起，勾选只针对目录本身，不会连带子目录 -->
@@ -1474,34 +1730,34 @@ onUnmounted(() => {
       </template>
     </AppModal>
 
-    <!-- ---------- 重命名 ---------- -->
-    <AppModal v-if="renameTarget" title="重命名" @close="renameTarget = null">
-      <div class="o-row">
-        <div class="k">名称</div>
-        <div class="v">
-          <input v-model="renameValue" class="o-input" autofocus @keyup.enter="submitRename" />
-        </div>
-      </div>
-      <div v-if="modalError" class="err">{{ modalError }}</div>
-
-      <template #foot>
-        <button class="o-btn" @click="renameTarget = null">取消</button>
-        <button class="o-btn dark" @click="submitRename">保存</button>
-      </template>
-    </AppModal>
-
-    <!-- ---------- 删除确认 ---------- -->
-    <AppModal v-if="pendingDelete" title="删除目标" @close="pendingDelete = null">
-      <p class="del-lead">
-        将删除「{{ pendingDelete.name }}」{{ pendingDelete.kind === 'group' ? '及其子节点' : '' }}。
-        默认只删目标记录，不碰磁盘上的文件。
+    <!-- ---------- 删除确认：首行写清删什么，次行单独说明默认行为 ---------- -->
+    <AppModal
+      v-if="pendingDelete"
+      :title="pendingDelete.kind === 'group' ? '删除分组' : '删除目标'"
+      @close="pendingDelete = null"
+    >
+      <p class="del-title">
+        删除{{ pendingDelete.kind === 'group' ? '分组' : '目标' }}「{{ pendingDelete.name }}」
+      </p>
+      <p class="del-sub">
+        {{
+          pendingDelete.kind === 'group'
+            ? '分组及其下的目标会一起移除，各自的关联目录与其中的内容不受影响。'
+            : '默认只从目标树移除这条记录，不删除关联目录与其中的内容。'
+        }}
       </p>
 
-      <label v-if="deleteDirOptions.length" class="check block">
+      <label v-if="deleteDirOptions.length" class="del-opt">
         <input v-model="deleteWithDir" type="checkbox" />
-        同时删除关联目录（移入回收目录，不真删除）
-        <span v-for="p in deleteDirOptions" :key="p" class="p">{{ p }}</span>
+        <span>
+          同时删除关联的目录
+          <span v-for="p in deleteDirOptions" :key="p" class="p">{{ p }}</span>
+        </span>
       </label>
+
+      <div v-if="deleteDirOptions.length && deleteWithDir" class="del-warn">
+        目录及其中的内容会一起移入回收目录，之后可以恢复。
+      </div>
 
       <template #foot>
         <button class="o-btn" @click="pendingDelete = null">取消</button>
@@ -1628,6 +1884,90 @@ onUnmounted(() => {
 }
 
 .pop-item.danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* ---------- 右键菜单 ---------- */
+.ctx-menu {
+  position: fixed;
+  min-width: 186px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgba(10, 15, 22, 0.12), 0 2px 6px rgba(10, 15, 22, 0.06);
+  padding: 5px;
+  z-index: 40;
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background 0.1s;
+  background: transparent;
+  border: none;
+  white-space: nowrap;
+  width: 100%;
+  text-align: left;
+}
+
+.ctx-item:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.ctx-item .hk {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-4);
+}
+
+.ctx-sep {
+  height: 1px;
+  background: var(--line-soft);
+  margin: 4px 6px;
+}
+
+.ctx-item.danger {
+  /* 参照 ui.html：删除项用深红色文字，不加粗，悬停时保持红色 */
+  color: var(--danger-ink);
+}
+
+.ctx-item.danger:hover {
+  background: var(--hover);
+  color: var(--danger-ink);
+}
+
+/* ---------- 行尾「更多」按钮 ---------- */
+.row-more {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  border-radius: 4px;
+  color: var(--ink-4);
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s, color 0.12s;
+}
+
+.row-more:hover {
+  background: var(--line);
   color: var(--ink);
 }
 
@@ -1722,6 +2062,23 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 就地重命名：尺寸贴着原来的标题行，视觉上就是标题本身变成可编辑 */
+.rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin-right: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--ink-3);
+  border-radius: 5px;
+  background: var(--paper);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--ink);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--line-soft);
 }
 
 .st-row.group .nm {
@@ -1917,9 +2274,12 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
+  /* 与 ui.html .sd-more-btn 对齐：加过渡动画 */
+  transition: all 0.14s;
 }
 
 .sd-more:hover {
+  /* 参照 ui.html：悬停时仅加深边框与文字颜色，不变红 */
   border-color: var(--ink-3);
   color: var(--ink);
 }
@@ -1979,6 +2339,7 @@ onUnmounted(() => {
 
 .lb-x:hover {
   opacity: 1;
+  color: var(--danger);
 }
 
 .lb-add {
@@ -2086,29 +2447,9 @@ onUnmounted(() => {
   color: var(--ink-4);
 }
 
-.sd-date {
-  width: 100%;
-  height: 30px;
-  margin: 6px 0 0 -4px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  padding: 0 4px;
-  font-family: var(--font-mono);
-  font-size: 17px;
-  color: var(--ink);
-  outline: none;
-  cursor: pointer;
-  transition: border-color 0.14s, background 0.14s;
-}
-
-.sd-date:hover {
-  border-color: var(--line);
-}
-
-.sd-date:focus {
-  border-color: var(--ink-3);
-  background: var(--paper);
+/* 卡片里的日期选择器：只留间距，高度由组件的 size="sm" 负责 */
+.sd-card .sd-dp {
+  margin-top: 8px;
 }
 
 /* 备注输入：默认透明，聚焦才显出边框与底色 */
@@ -2474,23 +2815,9 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.check.block {
-  flex-wrap: wrap;
-  line-height: 1.7;
-}
-
 .check input {
   accent-color: var(--ink);
   cursor: pointer;
-}
-
-.check .p {
-  width: 100%;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--ink-3);
-  padding-left: 22px;
-  word-break: break-all;
 }
 
 .lb-list {
@@ -2696,11 +3023,58 @@ onUnmounted(() => {
   padding: 2px;
 }
 
-.del-lead {
-  font-size: 13px;
-  line-height: 1.8;
+/* 删除确认：首行写清删什么，次行单独说明默认行为 */
+.del-title {
+  font-size: 13.5px;
+  line-height: 1.6;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+
+.del-sub {
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--ink-3);
+  margin-bottom: 16px;
+}
+
+/* 勾选项：加边框，与上面的说明拉开层次 */
+.del-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.6;
   color: var(--ink-2);
-  margin-bottom: 14px;
+  cursor: pointer;
+}
+
+.del-opt input {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--danger-ink);
+  cursor: pointer;
+}
+
+.del-opt .p {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+  word-break: break-all;
+}
+
+.del-warn {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--danger-ink);
 }
 
 .err {

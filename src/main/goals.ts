@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import { promises as fs } from 'fs'
 import type { Dirent } from 'fs'
@@ -167,6 +167,18 @@ export function registerGoalsIpc(): void {
     // 工作区之外的目录不能关联：目标只指向工作区内的笔记位置
     if (!rel || rel.startsWith('..')) throw new Error('请选择工作区内的目录')
     return rel
+  })
+
+  // 在文件管理器中显示目录
+  ipcMain.handle('goals:reveal', async (_e, rel: unknown): Promise<void> => {
+    if (!hasSessionRoot()) throw noWorkspace()
+    const abs = relToAbs(String(rel ?? ''))
+    await fs
+      .stat(abs)
+      .catch(() => {
+        throw new Error('目录不存在')
+      })
+    await shell.showItemInFolder(abs)
   })
 
   // 新建目标时按需建目录（默认 courses/名称），建完刷新文件树

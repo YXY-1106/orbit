@@ -31,6 +31,20 @@ export interface AppSettings {
   skipWorkspacePrompt: boolean
   /** 新建工作区与文件选择框的默认起点 */
   defaultWorkspaceDir: string
+  /** 启动时默认页面：restore | dash | note */
+  startupPage: 'restore' | 'dash' | 'note'
+  /** 界面主题：light | dark */
+  theme: 'light' | 'dark'
+  /** 是否记住窗口位置和大小 */
+  rememberWindowPos: boolean
+  /** 侧栏默认展开（false = 每次启动都收起） */
+  sidebarDefaultExpanded: boolean
+  /** 小窗默认透明度（0-100） */
+  windowOpacity: number
+  /** 小窗置顶层级：alwaysOnTop | normal */
+  windowLevel: 'alwaysOnTop' | 'normal'
+  /** 开机自动启动 */
+  autoLaunch: boolean
 }
 
 export type WorkspaceNodeType = 'dir' | 'file'

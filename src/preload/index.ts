@@ -188,6 +188,8 @@ const api = {
     /** 选择关联目录：只接受工作区内的目录，返回相对路径 */
     pickDir: (defaultRel?: string): Promise<string | null> =>
       ipcRenderer.invoke('goals:pickDir', defaultRel),
+    /** 在文件管理器中显示目录 */
+    revealInFileManager: (rel: string): Promise<void> => ipcRenderer.invoke('goals:reveal', rel),
     /** 新建目标时建目录（默认 courses/名称） */
     ensureDir: (rel: string): Promise<void> => ipcRenderer.invoke('goals:ensureDir', rel),
     /** 删除目标时勾了「同时删除目录」：移入 .orbit/trash，不做真删除 */
@@ -212,6 +214,20 @@ const api = {
     quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),
     /** 打开外部链接（仅 http/https，主进程会再校验一次） */
     openExternal: (url: string): Promise<void> => ipcRenderer.invoke('app:openExternal', url)
+  },
+
+  /**
+   * 倒数日备注专用提示框。
+   * 文字交给主进程画在一个独立的置顶小窗口里，因此可以超出 Orbit 主窗口边界，
+   * 不会因为主窗口太小、备注太长而被裁掉。
+   * rect 是备注文字在渲染进程视口里的位置，主进程换算成屏幕坐标。
+   */
+  countdownTip: {
+    show: (
+      text: string,
+      rect: { x: number; y: number; width: number; height: number }
+    ): Promise<void> => ipcRenderer.invoke('countdown-tip:show', text, rect),
+    hide: (): Promise<void> => ipcRenderer.invoke('countdown-tip:hide')
   }
 }
 

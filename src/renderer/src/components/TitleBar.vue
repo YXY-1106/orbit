@@ -206,8 +206,8 @@ function forwardRecent(path: string) {
 }
 
 .win-btn.close:hover {
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--danger);
+  color: #fff;
 }
 
 .side-line {

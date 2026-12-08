@@ -1,7 +1,10 @@
 /* ============================================================
    Orbit 设计令牌
    全站只有白、灰、黑，不使用任何彩色。状态靠深浅与字重区分。
+   深色模式通过 data-theme="dark" 属性切换。
    ============================================================ */
+
+/* 浅色主题（默认） */
 :root {
   --paper: #ffffff;
   --canvas: #f4f5f7;
@@ -16,13 +19,17 @@
   --hover: #f7f8fa;
   --active: #ebedf0;
 
+  /* 红色主题 - 用于删除和关闭按钮 */
+  --danger: #e74c3c;
+  --danger-hover: #c0392b;
+  /* 破坏性操作的文字色（菜单项、弹窗按钮）：比 --danger 深一档，白底上更稳 */
+  --danger-ink: #c62828;
+
   --radius: 15px;
   --radius-sm: 8px;
 
-  /* 窗口四周留出的透明边距，用来画外阴影。
-     必须与主进程 src/main/window.ts 里的 WINDOW_MARGIN 保持一致，
-     否则阴影会被窗口边界裁掉，看起来又硬又假。 */
-  --window-margin: 32px;
+  /* 窗口边距，用于阴影效果。设为 0 时使用原生窗口阴影。 */
+  --window-margin: 0px;
 
   --sidebar-w: 240px;
   --titlebar-h: 44px;
@@ -45,6 +52,28 @@
   --md-content-w: 760px;
 }
 
+/* 深色主题 */
+:root[data-theme="dark"] {
+  --paper: #1a1a1a;
+  --canvas: #0f0f0f;
+
+  --ink: #f5f5f5;
+  --ink-2: #b0b0b0;
+  --ink-3: #808080;
+  --ink-4: #606060;
+
+  --line: #333333;
+  --line-soft: #252525;
+  --hover: #242424;
+  --active: #333333;
+
+  /* 深色模式下的红色主题 */
+  --danger: #e74c3c;
+  --danger-hover: #c0392b;
+  /* 深色底上深红读不清，沿用亮一档的 --danger */
+  --danger-ink: #e74c3c;
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -65,6 +94,7 @@ body {
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  transition: background-color 0.2s, color 0.2s;
 }
 
 /* 输入类元素恢复可选中 */
@@ -181,15 +211,16 @@ body.col-resizing * {
   opacity: 0.85;
 }
 
+/* 删除按钮与菜单里的删除项同色：红字 + 常规边框，不做整块填红 */
 .o-btn.danger {
-  color: var(--ink);
-  border-color: var(--ink);
-  font-weight: 600;
+  color: var(--danger-ink);
+  border-color: var(--line);
 }
 
 .o-btn.danger:hover {
-  background: var(--ink);
-  color: #fff;
+  background: var(--hover);
+  border-color: var(--danger-ink);
+  color: var(--danger-ink);
 }
 
 .o-input {
@@ -311,7 +342,6 @@ textarea.o-input {
 .tip[data-place="bottom"]::after {
   top: -3px;
 }
-
 
 
 /* ---------- highlight.js 主题覆盖 ----------

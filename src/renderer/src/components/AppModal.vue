@@ -129,8 +129,8 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 }
 
 .mx:hover {
-  background: var(--line-soft);
-  color: var(--ink);
+  background: var(--danger);
+  color: #fff;
 }
 
 .body {
