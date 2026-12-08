@@ -32,15 +32,19 @@ export function installTooltip(): void {
     const th = tip.offsetHeight
     // 标题栏那排按钮上方没有空间，会自动翻到下方
     const above = r.top - th - GAP >= PAD
-    // 水平居中并夹在窗口内，防止贴边的按钮把提示挤出去
+    // 水平居中并夹在窗口内；文案不换行，超长时改为左对齐，别把提示挤到负坐标
     const cx = r.left + r.width / 2
-    const x = Math.min(Math.max(cx, PAD + tw / 2), window.innerWidth - PAD - tw / 2)
+    const half = tw / 2
+    let left = cx - half
+    if (tw >= window.innerWidth - PAD * 2) left = PAD
+    else left = Math.min(Math.max(left, PAD), window.innerWidth - PAD - tw)
+    const x = left + half
 
     tip.dataset.place = above ? 'top' : 'bottom'
     tip.style.left = `${x}px`
     tip.style.top = `${above ? r.top - GAP : r.bottom + GAP}px`
     // 浮层被夹到窗口边缘时，箭头要跟着回到目标正上方
-    const ax = Math.min(Math.max(cx - (x - tw / 2), 10), tw - 10)
+    const ax = Math.min(Math.max(cx - left, 10), Math.max(10, tw - 10))
     tip.style.setProperty('--ax', `${ax}px`)
   }
 

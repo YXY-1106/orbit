@@ -17,6 +17,7 @@ import {
   todayISO,
   updateCountdown
 } from '../stores/goals'
+import type { Countdown } from '../../../shared/types'
 
 /**
  * 倒数日模块（v2.1）：可建多条，可绑定目标。
@@ -36,6 +37,18 @@ const form = reactive({
 })
 
 const formError = ref('')
+
+/** 倒数日标题上限：卡片标题只展示一行，50 字足够 */
+const TITLE_MAX = 50
+
+/** 等待确认删除的倒数日；null 表示确认框关闭 */
+const pendingDelete = ref<Countdown | null>(null)
+
+/** 待删项绑定的目标：确认框里要明确说明影响范围 */
+const deleteTargetGoal = computed(() => {
+  const id = pendingDelete.value?.goalId
+  return id ? (goals.nodes.find((n) => n.id === id) ?? null) : null
+})
 
 /** 可绑定的目标：只有填了目标日期的目标才有意义 */
 const bindableGoals = computed(() =>
@@ -81,7 +94,8 @@ function openEdit(id: string): void {
   const cd = goals.countdowns.find((c) => c.id === id)
   if (!cd) return
   editingId.value = id
-  form.title = cd.title
+  // 旧数据里若有超长标题，编辑时先截到上限
+  form.title = cd.title.slice(0, TITLE_MAX)
   form.date = cd.date
   form.goalId = cd.goalId ?? ''
   form.note = cd.note ?? ''
@@ -121,6 +135,8 @@ async function submit(): Promise<void> {
     formError.value = '标题不能为空'
     return
   }
+  // 输入框已限制 50 字，这里再截一刀，防止旧数据或粘贴带进超长标题
+  form.title = form.title.trim().slice(0, TITLE_MAX)
 
   const date = boundGoalDate.value || form.date || todayISO()
 
@@ -151,8 +167,27 @@ async function submit(): Promise<void> {
   closeModal()
 }
 
-async function del(id: string): Promise<void> {
-  await removeCountdown(id)
+/** 删除入口：卡片上的 × 和编辑弹窗里的删除都先走二次确认 */
+function askDeleteCountdown(cd: Countdown): void {
+  closeModal()
+  pendingDelete.value = cd
+}
+
+/** 从编辑弹窗删除：先拿到当前那条，再关掉编辑弹窗弹确认框 */
+function askDeleteCurrent(): void {
+  const cd = goals.countdowns.find((c) => c.id === editingId.value)
+  if (cd) askDeleteCountdown(cd)
+}
+
+function cancelDelete(): void {
+  pendingDelete.value = null
+}
+
+async function confirmDelete(): Promise<void> {
+  const cd = pendingDelete.value
+  pendingDelete.value = null
+  if (!cd) return
+  await removeCountdown(cd.id)
 }
 
 /** 卡片上的大数字与单位：过期显示「已过 N 天」（需求 N05） */
@@ -200,7 +235,7 @@ function cardClass(date: string): string {
             class="cd-del"
             data-tip="删除"
             aria-label="删除"
-            @click.stop="del(cd.id)"
+            @click.stop="askDeleteCountdown(cd)"
           >
             ×
           </button>
@@ -231,7 +266,13 @@ function cardClass(date: string): string {
       <div class="o-row">
         <div class="k">标题</div>
         <div class="v">
-          <input v-model="form.title" class="o-input" placeholder="例如：项目上线" autofocus />
+          <input
+            v-model="form.title"
+            class="o-input"
+            :maxlength="TITLE_MAX"
+            placeholder="例如：项目上线"
+            autofocus
+          />
         </div>
       </div>
 
@@ -270,11 +311,25 @@ function cardClass(date: string): string {
       <div v-if="formError" class="err">{{ formError }}</div>
 
       <template #foot>
-        <button v-if="editingId !== 'new'" class="o-btn danger" @click="del(editingId); closeModal()">
+        <button v-if="editingId !== 'new'" class="o-btn danger" @click="askDeleteCurrent">
           删除
         </button>
         <button class="o-btn" @click="closeModal">取消</button>
         <button class="o-btn dark" @click="submit">保存</button>
+      </template>
+    </AppModal>
+
+    <!-- 删除确认：绑定目标时单独说明影响范围 -->
+    <AppModal v-if="pendingDelete" title="删除倒数日" @close="cancelDelete">
+      <p class="del-title">删除倒数日「{{ pendingDelete.title }}」</p>
+      <p class="del-sub">仅删除这条倒数日，目标与笔记不受影响；删除后不可恢复。</p>
+      <div v-if="deleteTargetGoal" class="del-bound">
+        已绑定目标 <strong>{{ deleteTargetGoal.name }}</strong>：目标保留，此倒数日不再跟随它的日期。
+      </div>
+
+      <template #foot>
+        <button class="o-btn" @click="cancelDelete">取消</button>
+        <button class="o-btn danger" @click="confirmDelete">删除</button>
       </template>
     </AppModal>
   </div>
@@ -442,6 +497,38 @@ function cardClass(date: string): string {
   font-size: 12.5px;
   color: var(--ink-3);
   line-height: 1.8;
+}
+
+/* 删除确认：与 GoalsView 的目标确认框同款层次 */
+.del-title {
+  font-size: 13.5px;
+  line-height: 1.6;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+
+.del-sub {
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--ink-3);
+  margin-bottom: 16px;
+}
+
+/* 绑定目标说明：信息性提示，不制造危险感 */
+.del-bound {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.del-bound strong {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .err {
