@@ -11,9 +11,14 @@ import type {
   NoteDoc,
   NoteMutationResult,
   OpenWorkspaceResult,
+  PomodoroData,
+  PomodoroPipAction,
+  PomodoroPipView,
   RecentNote,
   SearchHit,
   RecentWorkspace,
+  SessionSnapshot,
+  TasksFile,
   WorkspaceConfig,
   WorkspaceStartup,
   WorkspaceState
@@ -31,13 +36,18 @@ export type {
   LabelsFile,
   NoteDoc,
   NoteMutationResult,
+  OpenWorkspaceResult,
+  PomodoroData,
+  PomodoroPipAction,
+  PomodoroPipView,
   RecentNote,
   RecentWorkspace,
   SearchHit,
+  SessionSnapshot,
+  TasksFile,
   WorkspaceConfig,
   WorkspaceState,
-  WorkspaceStartup,
-  OpenWorkspaceResult
+  WorkspaceStartup
 }
 
 /**
@@ -49,12 +59,11 @@ const api = {
     minimize: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
     toggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('window:toggleMaximize'),
     close: (): Promise<void> => ipcRenderer.invoke('window:close'),
-    getState: (): Promise<{ maximized: boolean; margin: number }> =>
-      ipcRenderer.invoke('window:getState'),
+    getState: (): Promise<{ maximized: boolean }> => ipcRenderer.invoke('window:getState'),
 
     /**
      * 订阅最大化状态变化。返回取消订阅函数。
-     * 主进程自己维护状态，因为透明窗口的 isMaximized() 不可信。
+     * 状态来自系统原生 win.isMaximized()，由 maximize/unmaximize 事件推送。
      */
     onMaximizedChanged: (cb: (maximized: boolean) => void): (() => void) => {
       const handler = (_e: unknown, maximized: boolean) => cb(maximized)
@@ -81,6 +90,22 @@ const api = {
       const handler = (_e: unknown, s: AppSettings) => cb(s)
       ipcRenderer.on('settings:changed', handler)
       return () => ipcRenderer.removeListener('settings:changed', handler)
+    }
+  },
+
+  /**
+   * 会话位置（上次停在哪个模块、哪篇笔记、第几行）。
+   * 上报走 send，不等主进程回包：关窗口前那一次也不能因为等待而丢掉。
+   * 读取走 settings.get() 的 lastSession 字段。
+   */
+  session: {
+    save: (snapshot: SessionSnapshot): void => ipcRenderer.send('session:save', snapshot),
+    /**
+     * 关窗前用：同步等主进程写完再返回。
+     * 页面正在卸载时异步 IPC 会被掐断，只有同步这条能保证落盘。
+     */
+    saveSync: (snapshot: SessionSnapshot): void => {
+      ipcRenderer.sendSync('session:save-sync', snapshot)
     }
   },
 
@@ -214,6 +239,48 @@ const api = {
     quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),
     /** 打开外部链接（仅 http/https，主进程会再校验一次） */
     openExternal: (url: string): Promise<void> => ipcRenderer.invoke('app:openExternal', url)
+  },
+
+  /** 清单（v3.0）：工作区 meta/tasks.json，整份读写 */
+  tasks: {
+    load: (): Promise<TasksFile | null> => ipcRenderer.invoke('tasks:load'),
+    save: (file: unknown): Promise<TasksFile> => ipcRenderer.invoke('tasks:save', file),
+    notify: (file?: unknown): Promise<void> => ipcRenderer.invoke('tasks:notify', file),
+    onChanged: (cb: (file: TasksFile) => void): (() => void) => {
+      const handler = (_e: unknown, file: TasksFile) => cb(file)
+      ipcRenderer.on('tasks:changed', handler)
+      return () => ipcRenderer.removeListener('tasks:changed', handler)
+    }
+  },
+
+  /** 番茄钟（v3.1）：设置与记录存用户数据目录，跨工作区共用 */
+  pomodoro: {
+    load: (): Promise<PomodoroData> => ipcRenderer.invoke('pomodoro:load'),
+    save: (data: unknown): Promise<PomodoroData> => ipcRenderer.invoke('pomodoro:save', data),
+    /** 打开 / 关闭系统置顶小窗 */
+    openPip: (): Promise<void> => ipcRenderer.invoke('pomodoro:pip:open'),
+    closePip: (): Promise<void> => ipcRenderer.invoke('pomodoro:pip:close'),
+    /** 小窗的「最大化」：直接切到全屏倒计时 */
+    maximizePip: (): Promise<void> => ipcRenderer.invoke('pomodoro:pip:maximize'),
+    /** 打开 / 关闭铺满屏幕的全屏倒计时窗口 */
+    openFull: (): Promise<void> => ipcRenderer.invoke('pomodoro:full:open'),
+    closeFull: (): Promise<void> => ipcRenderer.invoke('pomodoro:full:close'),
+    /** 主窗口把当前计时状态推给小窗 */
+    syncPip: (view: PomodoroPipView): Promise<void> =>
+      ipcRenderer.invoke('pomodoro:pip:sync', view),
+    /** 小窗渲染页面订阅状态与上报按钮动作 */
+    onView: (cb: (view: PomodoroPipView) => void): (() => void) => {
+      const handler = (_e: unknown, view: PomodoroPipView) => cb(view)
+      ipcRenderer.on('pomodoro:pip-view', handler)
+      return () => ipcRenderer.removeListener('pomodoro:pip-view', handler)
+    },
+    action: (action: PomodoroPipAction): void => ipcRenderer.send('pomodoro:pip-action', action),
+    /** 主窗口监听小窗发来的控制指令 */
+    onAction: (cb: (action: PomodoroPipAction) => void): (() => void) => {
+      const handler = (_e: unknown, action: PomodoroPipAction) => cb(action)
+      ipcRenderer.on('pomodoro:pip-action', handler)
+      return () => ipcRenderer.removeListener('pomodoro:pip-action', handler)
+    }
   },
 
   /**

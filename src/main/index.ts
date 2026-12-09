@@ -1,10 +1,19 @@
 import { app, BrowserWindow, ipcMain, screen, shell, type Rectangle } from 'electron'
 import { createMainWindow } from './window'
-import { loadSettings, saveSettings, settingsFilePath, type AppSettings } from './settings'
+import {
+  loadSettings,
+  saveSettings,
+  saveSettingsSync,
+  sanitizeSession,
+  settingsFilePath,
+  type AppSettings
+} from './settings'
 import { registerWorkspaceIpc } from './workspace'
 import { registerNotesIpc } from './notes'
 import { registerSearchIpc } from './search'
 import { registerGoalsIpc } from './goals'
+import { registerTasksIpc } from './tasks'
+import { registerPomodoroIpc } from './pomodoro'
 import { createTray } from './tray'
 // 本模块顶层注册自定义协议的安全策略，必须在 app ready 之前被 import
 import { registerAssetProtocol } from './assets'
@@ -74,13 +83,6 @@ const TIP_HTML = `<!doctype html>
 </body>
 </html>`
 
-/** 自管的"已最大化"标记：透明窗口的 isMaximized() 在 Windows 上不可信 */
-let maximized = false
-let restoreBounds: Rectangle | null = null
-
-/** 程序化改 bounds 时忽略随之而来的 move 事件，避免和"拖动还原"互相触发 */
-let programmaticMoveUntil = 0
-
 /** 自定义缩放会话：记录起始 bounds、起始鼠标位置与最小尺寸 */
 let resizeSession: {
   dir: string
@@ -90,9 +92,8 @@ let resizeSession: {
   minHeight: number
 } | null = null
 
-/** 程序化设置窗口位置/大小，并给 move 事件留出忽略窗口 */
+/** 程序化设置窗口位置/大小（自定义缩放用；最大化已交给系统，无需再屏蔽 move 事件） */
 function setBoundsSilently(w: BrowserWindow, bounds: Rectangle): void {
-  programmaticMoveUntil = Date.now() + 250
   w.setBounds(bounds)
 }
 
@@ -223,33 +224,11 @@ function createWindow(): BrowserWindow {
   w.on('closed', destroyTipWindow)
 
   /**
-   * 最大化时拖动标题栏：按 Windows 习惯先还原到原来的尺寸，再让窗口跟随鼠标。
-   * 我们的最大化是自算 bounds（不是系统最大化），所以系统不会替我们还原，
-   * 必须在这里显式处理；程序化改 bounds 触发的 move 用时间窗忽略。
+   * 最大化用系统原生 win.maximize()：拖动标题栏时的"还原 + 跟手"由 Windows 处理。
+   * 这里只把系统状态同步给渲染层，驱动圆角/阴影和缩放手柄的显隐。
    */
-  w.on('move', () => {
-    if (!maximized || Date.now() < programmaticMoveUntil) return
-
-    const area = screen.getDisplayMatching(w.getBounds()).workArea
-    const target = restoreBounds ?? {
-      x: area.x,
-      y: area.y,
-      width: Math.min(1320, area.width),
-      height: Math.min(840, area.height)
-    }
-    const width = Math.min(target.width, area.width)
-    const height = Math.min(target.height, area.height)
-
-    // 让光标大致落在标题栏中部，避免窗口"跳"到别处
-    const cursor = screen.getCursorScreenPoint()
-    const x = Math.max(area.x, Math.min(cursor.x - Math.round(width / 2), area.x + area.width - width))
-    const y = Math.max(area.y, Math.min(cursor.y - 16, area.y + area.height - height))
-
-    maximized = false
-    restoreBounds = { ...target, width, height }
-    applyOuterBounds(w, { x, y, width, height })
-    w.webContents.send('window:maximized-changed', false)
-  })
+  w.on('maximize', () => w.webContents.send('window:maximized-changed', true))
+  w.on('unmaximize', () => w.webContents.send('window:maximized-changed', false))
 
   return w
 }
@@ -271,16 +250,17 @@ function registerIpc() {
   ipcMain.handle('window:toggleMaximize', (e) => {
     const w = BrowserWindow.fromWebContents(e.sender)
     if (!w) return false
-    toggleMaximize(w)
-    return maximized
+    if (w.isMaximized()) w.unmaximize()
+    else w.maximize()
+    return w.isMaximized()
   })
 
   ipcMain.handle('window:close', (e) => {
     BrowserWindow.fromWebContents(e.sender)?.close()
   })
 
-  ipcMain.handle('window:getState', () => ({
-    maximized
+  ipcMain.handle('window:getState', (e) => ({
+    maximized: BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false
   }))
 
   // 自定义缩放：渲染进程在卡片边缘按下时开始，移动时按屏幕坐标算新 bounds
@@ -288,13 +268,9 @@ function registerIpc() {
     const w = BrowserWindow.fromWebContents(e.sender)
     if (!w) return false
 
-    // 从最大化状态拖边：先还原到原尺寸，否则在屏幕边缘无法缩放
-    if (maximized) {
-      if (!restoreBounds) return false
-      maximized = false
-      applyOuterBounds(w, restoreBounds)
-      w.webContents.send('window:maximized-changed', false)
-    }
+    // 从最大化状态拖边：先让系统还原，否则在屏幕边缘无法缩放。
+    // unmaximize() 是同步生效的，随后 getBounds() 拿到的就是还原后的 bounds。
+    if (w.isMaximized()) w.unmaximize()
 
     // 用按下瞬间的屏幕坐标做基准；拿不到时退回系统光标位置
     const cursor =
@@ -359,6 +335,40 @@ function registerIpc() {
   })
 
   ipcMain.handle('settings:path', () => settingsFilePath())
+
+  /**
+   * 会话快照落盘（记住上次停在哪个模块、哪篇笔记、第几行）。
+   *
+   * 用 send 而不是 invoke：窗口关闭前的最后一次上报等不到回包，
+   * 消息发出去就够了；主进程收到后自己清洗一遍再原子写。
+   * 也不复用 settings:set —— 那条会广播 settings:changed，
+   * 光标一动就把设置页刷一遍太浪费。
+   */
+  ipcMain.on('session:save', (_e, raw: unknown) => {
+    const snapshot = sanitizeSession(raw)
+    if (!snapshot) return
+    // 写盘失败只打日志：位置记不住是小事，不该让主进程抛未捕获异常
+    void saveSettings({ lastSession: snapshot }).catch((err) => {
+      console.warn('保存会话位置失败', err)
+    })
+  })
+
+  /**
+   * 关窗前的最后一次上报：同步写。
+   * 这条走 sendSync，渲染进程会一直等到写完才继续卸载 ——
+   * 否则异步写还没落盘进程就退了，正好丢掉"刚写完就关软件"那一刻的位置。
+   */
+  ipcMain.on('session:save-sync', (e, raw: unknown) => {
+    const snapshot = sanitizeSession(raw)
+    if (snapshot) {
+      try {
+        saveSettingsSync({ lastSession: snapshot })
+      } catch (err) {
+        console.warn('退出前保存会话位置失败', err)
+      }
+    }
+    e.returnValue = true
+  })
 
   // 笔记里的外部链接交给系统浏览器，只允许 http(s)
   ipcMain.handle('app:openExternal', async (_e, url: unknown) => {
@@ -452,26 +462,6 @@ function registerIpc() {
   registerNotesIpc()
   registerSearchIpc()
   registerGoalsIpc()
-}
-
-/**
- * 自实现最大化。
- *
- * 为什么不用 win.maximize()：窗口是 transparent + frameless，
- * Windows 上系统最大化不可靠（isMaximized() 会一直返回 false，
- * 于是"再点一次还原"永远触发不了）。改为自己算屏幕工作区并 setBounds。
- */
-function toggleMaximize(w: BrowserWindow) {
-  if (!maximized) {
-    restoreBounds = w.getBounds()
-    const display = screen.getDisplayMatching(restoreBounds)
-    // workArea 已排除任务栏，所以最大化不会盖住任务栏
-    applyOuterBounds(w, display.workArea)
-    maximized = true
-  } else {
-    if (restoreBounds) applyOuterBounds(w, restoreBounds)
-    maximized = false
-  }
-
-  w.webContents.send('window:maximized-changed', maximized)
+  registerTasksIpc()
+  registerPomodoroIpc()
 }

@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import type { EditorState } from '@codemirror/state'
-import type { WorkspaceNode } from '../../../shared/types'
+import type { SessionTab, WorkspaceNode } from '../../../shared/types'
 import { workspace } from '../composables/useWorkspace'
 import { normalizeKey, slugify } from '../editor/slug'
 
@@ -46,9 +46,32 @@ export const notes = reactive({
    * 别的页面要求打开的笔记（工作台点"最近笔记"走这里）。
    * 笔记页读到后自行打开并清空，避免跨页面传函数。
    */
-  pendingOpen: null as string | null
+  pendingOpen: null as string | null,
+  /**
+   * 启动恢复：要求编辑器把光标与滚动放回上次的位置，放完由编辑器清空。
+   * 之所以不直接调编辑器方法，是因为快照在 App 里读出来时编辑器往往还没挂载。
+   */
+  pendingCursor: null as {
+    relPath: string
+    offset: number
+    line: number
+    scrollRatio: number
+  } | null
 })
 const docs = new Map<string, DocEntry>()
+
+/**
+ * 当前笔记的光标与滚动位置。
+ * 编辑器每次移动光标 / 滚动都写这里，退出时由会话快照取走，
+ * 下次启动再交回编辑器 —— 这就是"回到昨天写的那一行"的全部机制。
+ */
+export const caret = reactive({
+  relPath: null as string | null,
+  /** 文档内字符偏移，恢复时优先用它（比行号抗排版变化） */
+  offset: 0,
+  /** 滚动比例 0-1 */
+  scrollRatio: 0
+})
 
 /** 每个标签的 EditorState，切标签时保留撤销历史（编辑器组件读写） */
 export const editorStates = new Map<string, EditorState>()
@@ -214,6 +237,35 @@ export function openFile(relPath: string): void {
   notes.saveState = 'saved'
 }
 
+/**
+ * 按会话快照重建标签页，并切到上次激活的那一篇。
+ *
+ * 磁盘上已经没有的条目直接跳过：快照可能是几天前的，
+ * 为不存在的文件报错只会让启动多一条红字。
+ *
+ * @param tabs 快照里的标签，顺序即标签顺序
+ * @param active 上次激活的标签
+ * @returns 是否成功把 active 切到某篇笔记上
+ */
+export async function restoreTabs(tabs: SessionTab[], active: string | null): Promise<boolean> {
+  for (const tab of tabs) {
+    const node = findNode(workspace.tree, tab.relPath)
+    if (!node || node.type !== 'file') continue
+    if (tab.kind === 'file') openFile(tab.relPath)
+    else await openNote(tab.relPath)
+  }
+
+  if (!active) return false
+  const hit = notes.tabs.find((t) => t.relPath === active)
+  if (!hit) return false
+
+  notes.active = active
+  notes.selected = active
+  notes.outline = hit.kind === 'note' ? parseOutline(getText(active)) : []
+  notes.saveState = 'saved'
+  return true
+}
+
 /** 关闭标签：先落盘再移除 */
 export async function closeTab(relPath: string): Promise<void> {
   await saveNow(relPath)
@@ -229,6 +281,63 @@ export async function closeTab(relPath: string): Promise<void> {
     notes.outline = next ? parseOutline(getText(next.relPath)) : []
   }
   if (!notes.active) notes.saveState = 'saved'
+}
+
+/**
+ * active 被关掉后挪到仍存在的标签；preferred 用于右键菜单「关闭其他」保留当前标签。
+ * 大纲与保存状态在这里统一收口，避免批量关闭时中间态反复重算。
+ */
+function syncActive(preferred?: string): void {
+  if (preferred && notes.tabs.some((t) => t.relPath === preferred)) {
+    notes.active = preferred
+  } else if (!notes.active || !notes.tabs.some((t) => t.relPath === notes.active)) {
+    notes.active = notes.tabs[0]?.relPath ?? null
+  }
+  if (notes.active) {
+    notes.selected = notes.active
+    notes.outline = tabKindOf(notes.active) === 'note' ? parseOutline(getText(notes.active)) : []
+    const tab = notes.tabs.find((t) => t.relPath === notes.active)
+    notes.saveState = tab?.dirty ? 'dirty' : 'saved'
+  } else {
+    notes.selected = null
+    notes.outline = []
+    notes.saveState = 'saved'
+  }
+}
+
+/** 批量关闭：逐个落盘、清缓存与草稿，最后只修正一次 active */
+async function closeTabs(relPaths: string[], preferred?: string): Promise<void> {
+  for (const relPath of relPaths) {
+    // saveNow 是异步的，期间标签可能被别的流程改过，重新定位再删
+    if (!notes.tabs.some((t) => t.relPath === relPath)) continue
+    await saveNow(relPath)
+    const index = notes.tabs.findIndex((t) => t.relPath === relPath)
+    if (index === -1) continue
+    notes.tabs.splice(index, 1)
+    docs.delete(relPath)
+    editorStates.delete(relPath)
+    clearDraft(relPath)
+    if (notes.draft?.relPath === relPath) notes.draft = null
+  }
+  syncActive(preferred)
+}
+
+/** 标签右键菜单：关闭除当前标签外的所有标签 */
+export async function closeOtherTabs(relPath: string): Promise<void> {
+  const others = notes.tabs.filter((t) => t.relPath !== relPath).map((t) => t.relPath)
+  await closeTabs(others, relPath)
+}
+
+/** 标签右键菜单：关闭当前标签右侧的所有标签 */
+export async function closeTabsToRight(relPath: string): Promise<void> {
+  const index = notes.tabs.findIndex((t) => t.relPath === relPath)
+  if (index === -1) return
+  await closeTabs(notes.tabs.slice(index + 1).map((t) => t.relPath), relPath)
+}
+
+/** 标签右键菜单：关闭全部标签（内容会先落盘） */
+export async function closeAllTabs(): Promise<void> {
+  await closeTabs(notes.tabs.map((t) => t.relPath))
 }
 
 /** 编辑器每次修改都走这里：更新内容、脏标记、调度自动保存 */
@@ -414,6 +523,11 @@ export function resetNotes(): void {
   notes.outline = []
   notes.error = ''
   notes.saveState = 'saved'
+  // 上一个工作区的光标与待恢复位置都作废，否则会串到新工作区的同名笔记上
+  notes.pendingCursor = null
+  caret.relPath = null
+  caret.offset = 0
+  caret.scrollRatio = 0
   docs.clear()
   editorStates.clear()
 }

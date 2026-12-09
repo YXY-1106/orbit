@@ -365,3 +365,39 @@ pre code.hljs,
   overflow-x: auto;
   overflow-y: hidden;
 }
+
+/* ============================================================
+   codemirror-rich-obsidian-editor 变量映射
+   editor.css 使用 --ui-* (Nuxt UI) 和 --font-editor* 变量，
+   这里把 orbit 的设计令牌映射过去，让编辑器与整体风格保持一致。
+   只影响 .cm-rich-editor 内部，不会泄漏到其它地方。
+   ============================================================ */
+.cm-rich-editor {
+  /* 背景 / 文字 */
+  --ui-bg: var(--paper);
+  --ui-bg-elevated: var(--hover);
+  --ui-bg-accented: var(--active);
+  --ui-text: var(--ink);
+  --ui-text-muted: var(--ink-3);
+  --ui-text-toned: var(--ink-2);
+  --ui-text-highlighted: var(--ink);
+  --ui-text-dimmed: var(--ink-4);
+
+  /* 边框 */
+  --ui-border: var(--line);
+  --ui-border-accented: var(--line-soft);
+
+  /* 高亮 */
+  --ui-highlight: rgba(10, 15, 22, 0.08);
+  --ui-highlight-hover: rgba(10, 15, 22, 0.05);
+
+  /* 颜色通道（gray scale，编辑器用到的 primary 色全部改为中性灰） */
+  --color-primary-50: var(--hover);
+  --color-primary-100: var(--active);
+  --color-primary-900: var(--ink);
+  --color-primary-950: var(--ink);
+
+  /* 字体 */
+  --font-editor: var(--md-font);
+  --font-editor-code: var(--font-mono);
+}

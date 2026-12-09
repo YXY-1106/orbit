@@ -7,13 +7,18 @@ import Palette from '../components/Palette.vue'
 import SplitHandle from '../components/SplitHandle.vue'
 import type { SearchHit, WorkspaceNode } from '../../../shared/types'
 import type { TreeEditing } from '../types/tree'
+import type { NoteTab } from '../stores/notes'
 import { workspace } from '../composables/useWorkspace'
 import { layout, saveLayout } from '../composables/useLayout'
+import { notesUi } from '../composables/useNotesUi'
 import { normalizeKey, slugify } from '../editor/slug'
 import {
   notes,
   applyLocalChange,
+  closeAllTabs,
+  closeOtherTabs,
   closeTab,
+  closeTabsToRight,
   createFolder,
   createNote,
   discardDraft,
@@ -45,10 +50,19 @@ const emit = defineEmits<{
 }>()
 
 const filter = ref('')
-const expanded = ref(new Set<string>())
+/**
+ * 文件树展开的目录、大纲栏开关都放在 useNotesUi 里：
+ * 会话快照要读写它们，放在这里 App 拿不到。
+ */
+const expanded = computed(() => notesUi.expanded)
+const outlineOpen = computed({
+  get: () => notesUi.outlineOpen,
+  set: (value: boolean) => {
+    notesUi.outlineOpen = value
+  }
+})
 const editing = ref<TreeEditing | null>(null)
 const treeFocused = ref(false)
-const outlineOpen = ref(true)
 const menu = ref<{ node: WorkspaceNode; x: number; y: number } | null>(null)
 const pendingTrash = ref<WorkspaceNode | null>(null)
 /** 双链目标不存在时，待确认新建的笔记名 */
@@ -65,6 +79,13 @@ const sideTab = ref<'outline' | 'backlinks'>('outline')
 const backlinks = ref<SearchHit[]>([])
 /** 编辑器右上角「更多」菜单：查找替换、导出 PDF 这类低频操作收在里面，默认不占位置 */
 const moreOpen = ref(false)
+/** 标签页右键菜单：记录被右击的标签与鼠标位置 */
+const tabMenu = ref<{ relPath: string; x: number; y: number } | null>(null)
+/** 当前标签在标签栏中的位置，用来判断「关闭右侧」有没有可关的标签 */
+const tabMenuIndex = computed(() => {
+  const rel = tabMenu.value?.relPath
+  return rel ? notes.tabs.findIndex((t) => t.relPath === rel) : -1
+})
 
 /** 三种视图按这个顺序循环，图标按钮点一次切到下一个 */
 const MODES = [
@@ -139,13 +160,11 @@ function expandPath(relPath: string): void {
     prefix = prefix ? `${prefix}/${part}` : part
     expanded.value.add(prefix)
   }
-  expanded.value = new Set(expanded.value)
 }
 
 function toggleDir(relPath: string): void {
   if (expanded.value.has(relPath)) expanded.value.delete(relPath)
   else expanded.value.add(relPath)
-  expanded.value = new Set(expanded.value)
 }
 
 async function activateNode(relPath: string): Promise<void> {
@@ -196,7 +215,6 @@ watch(
 function startCreate(kind: 'note' | 'folder'): void {
   const parent = targetParent()
   if (parent) expanded.value.add(parent)
-  expanded.value = new Set(expanded.value)
   editing.value = {
     mode: kind === 'note' ? 'create-note' : 'create-folder',
     parentRel: parent,
@@ -269,6 +287,88 @@ function revealNode(relPath: string): void {
 function closeMenu(): void {
   menu.value = null
   moreOpen.value = false
+  tabMenu.value = null
+}
+
+/* ---------- 标签页右键菜单 ---------- */
+
+/** 右键标签先切到前台，再在鼠标处弹出菜单 */
+function openTabMenu(tab: NoteTab, event: MouseEvent): void {
+  setActive(tab.relPath)
+  tabMenu.value = {
+    relPath: tab.relPath,
+    x: Math.min(event.clientX, window.innerWidth - 240),
+    y: Math.min(event.clientY, window.innerHeight - 310)
+  }
+}
+
+function tabClose(): void {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) void closeTab(rel)
+}
+
+async function tabCloseOthers(): Promise<void> {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) await closeOtherTabs(rel)
+}
+
+async function tabCloseRight(): Promise<void> {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) await closeTabsToRight(rel)
+}
+
+async function tabCloseAll(): Promise<void> {
+  tabMenu.value = null
+  await closeAllTabs()
+}
+
+/** 复制的是工作区相对路径；Electron 里 clipboard API 不一定可用，留一个 DOM 兜底 */
+async function copyText(text: string): Promise<void> {
+  try {
+    if (!navigator.clipboard) throw new Error('clipboard unavailable')
+    await navigator.clipboard.writeText(text)
+    showFlash('已复制路径')
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;'
+    document.body.appendChild(ta)
+    ta.select()
+    try {
+      document.execCommand('copy')
+      showFlash('已复制路径')
+    } catch {
+      notes.error = '复制路径失败'
+    }
+    ta.remove()
+  }
+}
+
+function tabCopyPath(): void {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) void copyText(rel)
+}
+
+function tabReveal(): void {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) revealNode(rel)
+}
+
+function tabRename(): void {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) startRename(rel)
+}
+
+function tabTrash(): void {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) askTrash(rel)
 }
 
 /** 切到下一个视图：实时预览 → 源码 → 分屏 → 实时预览，一个图标按钮轮转 */
@@ -558,7 +658,7 @@ watch(
   () => workspace.root,
   () => {
     resetNotes()
-    expanded.value = new Set()
+    expanded.value.clear()
     editing.value = null
     menu.value = null
     pendingTrash.value = null
@@ -691,6 +791,7 @@ onUnmounted(() => {
             :class="{ active: tab.relPath === notes.active }"
             :data-tip="tab.relPath"
             @click="setActive(tab.relPath)"
+            @contextmenu.prevent="openTabMenu(tab, $event)"
           >
             <span class="tn">{{ tab.title }}</span>
             <span v-if="tab.dirty" class="dot" />
@@ -881,6 +982,37 @@ onUnmounted(() => {
       <button class="mi" @click="revealNode(menu.node.relPath)">在文件管理器中显示</button>
       <div class="sep" />
       <button class="mi danger" @click="askTrash(menu.node.relPath); menu = null">
+        删除（移至回收目录）<span class="hk">Del</span>
+      </button>
+    </div>
+
+    <!-- 标签页右键菜单：和文件树菜单分开，只作用于被右击的标签 -->
+    <div
+      v-if="tabMenu"
+      class="ctx"
+      :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
+      @click.stop
+    >
+      <button class="mi" @click="tabClose">
+        关闭<span class="hk">Ctrl+W</span>
+      </button>
+      <button class="mi" :class="{ dis: notes.tabs.length <= 1 }" @click="tabCloseOthers">
+        关闭其他
+      </button>
+      <button
+        class="mi"
+        :class="{ dis: tabMenuIndex === notes.tabs.length - 1 }"
+        @click="tabCloseRight"
+      >
+        关闭右侧
+      </button>
+      <button class="mi" @click="tabCloseAll">关闭全部</button>
+      <div class="sep" />
+      <button class="mi" @click="tabCopyPath">复制路径</button>
+      <button class="mi" @click="tabReveal">在文件管理器中显示</button>
+      <button class="mi" @click="tabRename">重命名<span class="hk">F2</span></button>
+      <div class="sep" />
+      <button class="mi danger" @click="tabTrash">
         删除（移至回收目录）<span class="hk">Del</span>
       </button>
     </div>
@@ -1539,6 +1671,17 @@ onUnmounted(() => {
 .mi:hover {
   background: var(--hover);
   color: var(--ink);
+}
+
+/* 没有可关标签时置灰，点了也不触发 */
+.mi.dis {
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.mi.dis:hover {
+  background: transparent;
+  color: var(--ink-4);
 }
 
 .mi.danger {

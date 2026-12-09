@@ -8,14 +8,29 @@ import DashboardView from './views/DashboardView.vue'
 import GoalsView from './views/GoalsView.vue'
 import CountdownsView from './views/CountdownsView.vue'
 import NotesView from './views/NotesView.vue'
+import TasksView from './views/TasksView.vue'
+import PomodoroView from './views/PomodoroView.vue'
 import ProfileView from './views/ProfileView.vue'
 import SettingsView from './views/SettingsView.vue'
+import PipWindow from './components/PipWindow.vue'
+import FullWindow from './components/FullWindow.vue'
+import { loadPomodoro, handlePipAction, flushPomodoro, setMode } from './stores/pomodoro'
 import { applyWorkspaceState, workspace } from './composables/useWorkspace'
 import { layout, saveLayout } from './composables/useLayout'
+import { go, nav } from './composables/useNav'
+import { restoreSession, startSessionTracking } from './composables/useSession'
 import type { OpenWorkspaceResult } from '../../shared/types'
 
-/** 当前视图。M1 只有路由切换，内容在后续里程碑补齐。 */
-const current = ref('dashboard')
+/**
+ * 置顶小窗复用主渲染入口，用 #pip 区分：
+ * 小窗只挂 PipWindow，不启动工作区流程，也不渲染主界面。
+ */
+const isPip = typeof window !== 'undefined' && window.location.hash === '#pip'
+/** 全屏倒计时同样复用主渲染入口，只挂 FullWindow，不跑第二份计时器 */
+const isFull = typeof window !== 'undefined' && window.location.hash === '#full'
+
+/** 当前视图由 nav 单例托管：会话快照要读它，重启后才知道该回哪个模块 */
+const current = computed(() => nav.view)
 
 /** 拖动侧栏分隔条期间置位，用来关掉侧栏的宽度过渡动画（否则拖动会追不上指针） */
 const sidebarResizing = ref(false)
@@ -33,8 +48,22 @@ const error = ref('')
 let offMaximized: (() => void) | null = null
 let offWorkspace: (() => void) | null = null
 let offConfig: (() => void) | null = null
+let offPipAction: (() => void) | null = null
 
 onMounted(async () => {
+  // 番茄钟只在主窗口加载一次（跨工作区共用）；小窗/全屏窗口只接收状态快照
+  if (!isPip && !isFull) {
+    void loadPomodoro()
+    offPipAction = window.orbit.pomodoro.onAction((action) => {
+      if (action === 'toggle' || action === 'reset' || action === 'skip') handlePipAction(action)
+      else if (action === 'mode:focus') setMode('focus')
+      else if (action === 'mode:short') setMode('short')
+      else if (action === 'mode:long') setMode('long')
+    })
+  }
+
+  if (isPip || isFull) return
+
   const state = await window.orbit.window.getState()
   maximized.value = state.maximized
   offMaximized = window.orbit.window.onMaximizedChanged((v) => {
@@ -49,8 +78,21 @@ onMounted(async () => {
   workspace.defaultDir = startup.defaultDir
   workspace.skipPrompt = startup.skipPrompt
 
-  if (startup.opened) applyWorkspaceState(startup.opened)
-  else modal.value = 'startup'
+  if (startup.opened) {
+    applyWorkspaceState(startup.opened)
+    // 打开工作区之后再还原：快照要拿 root 和目录树校验标签还在不在。
+    // 恢复失败不该影响启动，兜住异常继续往下走。
+    try {
+      await restoreSession()
+    } catch (err) {
+      console.warn('恢复上次位置失败', err)
+    }
+  } else {
+    modal.value = 'startup'
+  }
+
+  // 位置跟踪从这一刻开始：之后每次切模块 / 换笔记 / 挪光标都会节流落盘
+  startSessionTracking()
 
   // 主进程切换工作区后广播，保证多窗口/后续派生视图看到同一份状态
   offWorkspace = window.orbit.workspace.onChanged((s) => applyWorkspaceState(s))
@@ -64,6 +106,8 @@ onUnmounted(() => {
   offMaximized?.()
   offWorkspace?.()
   offConfig?.()
+  offPipAction?.()
+  flushPomodoro()
 })
 
 const VIEWS = {
@@ -71,15 +115,15 @@ const VIEWS = {
   goals: GoalsView,
   countdowns: CountdownsView,
   notes: NotesView,
+  tasks: TasksView,
+  pomodoro: PomodoroView,
   profile: ProfileView,
   settings: SettingsView
 } as const
 
-const currentView = computed(() => VIEWS[current.value as keyof typeof VIEWS])
-
-function go(view: string) {
-  current.value = view
-}
+const currentView = computed(
+  () => VIEWS[current.value as keyof typeof VIEWS] ?? DashboardView
+)
 
 /**
  * 切换侧栏收起状态并立即落盘。
@@ -120,7 +164,16 @@ async function applyResult(res: OpenWorkspaceResult, fallback: ModalMode) {
     return
   }
 
-  if (res.state) applyWorkspaceState(res.state)
+  if (res.state) {
+    applyWorkspaceState(res.state)
+    // 重新打开的正好是上次那个工作区时，接着还原上次的位置；
+    // 换成别的工作区则快照的 root 对不上，restoreSession 自己会跳过。
+    try {
+      await restoreSession()
+    } catch (err) {
+      console.warn('恢复上次位置失败', err)
+    }
+  }
   if (res.recent) workspace.recent = res.recent
   modal.value = null
   claim.value = null
@@ -245,8 +298,11 @@ function endResize() {
 </script>
 
 <template>
+  <FullWindow v-if="isFull" />
+  <PipWindow v-else-if="isPip" />
+
   <!-- 最大化时圆角和阴影自动收掉 -->
-  <div class="shell" :class="{ maxed: maximized }">
+  <div v-else class="shell" :class="{ maxed: maximized }">
     <!-- 侧栏宽度用 CSS 变量下发，SideBar 内部的 min-width 也跟着走 -->
     <div
       class="app"

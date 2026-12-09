@@ -67,7 +67,8 @@ export function createTray(): void {
 
   // 在 macOS 上设置工具提示
   if (process.platform === 'darwin') {
-    tray.setHighlightMode('always')
+    // Electron 45 起 Tray 类型不再声明这个方法，运行时存在才调用
+    ;(tray as unknown as { setHighlightMode?: (mode: string) => void }).setHighlightMode?.('always')
   }
 
   // 点击托盘图标恢复窗口（Windows/Linux）

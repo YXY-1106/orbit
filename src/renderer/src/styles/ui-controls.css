@@ -1,0 +1,359 @@
+/* ============================================================
+   清单 / 番茄钟共用的基础控件
+   从 ui.html 原样搬运，但限定在 .tk-root / .tk-modal / .pm-root 作用域内，
+   避免全局覆盖 orbit 其它模块（那些模块用各自的 scoped 样式）。
+   ============================================================ */
+
+.tk-root,
+.pm-root,
+.tk-modal {
+  --danger: #c62828;
+}
+
+.tk-root .input,
+.tk-modal .input,
+.pm-root .input {
+  width: 100%;
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  padding: 0 12px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  color: var(--ink);
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.tk-root .input::placeholder,
+.tk-modal .input::placeholder,
+.pm-root .input::placeholder {
+  color: var(--ink-4);
+}
+.tk-root .input:focus,
+.tk-modal .input:focus,
+.pm-root .input:focus {
+  border-color: var(--ink-3);
+  box-shadow: 0 0 0 3px var(--line-soft);
+}
+.tk-root input:disabled,
+.tk-modal input:disabled,
+.pm-root input:disabled {
+  background: var(--line-soft);
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.tk-root textarea.input,
+.tk-modal textarea.input {
+  height: auto;
+  min-height: 76px;
+  padding: 10px 12px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
+.tk-root .select,
+.tk-modal .select,
+.pm-root .select {
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  padding: 0 10px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--ink);
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.15s;
+  -webkit-appearance: none;
+  appearance: none;
+  /* 去掉系统箭头后自己画一个细箭头，与 ui.html 的下拉外观一致 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%237E8A9D' stroke-width='1.2' fill='none'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  padding-right: 26px;
+}
+.tk-root .select:focus,
+.tk-modal .select:focus,
+.pm-root .select:focus {
+  border-color: var(--ink-3);
+}
+.tk-modal .select {
+  min-width: 150px;
+}
+
+.tk-root .btn,
+.tk-modal .btn,
+.pm-root .btn {
+  height: 46px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.16s;
+}
+.tk-root .btn:hover,
+.tk-modal .btn:hover,
+.pm-root .btn:hover {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.tk-root .seg,
+.tk-modal .seg,
+.pm-root .seg {
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.tk-root .seg button,
+.tk-modal .seg button,
+.pm-root .seg button {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  background: var(--paper);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.tk-root .seg button + button,
+.tk-modal .seg button + button,
+.pm-root .seg button + button {
+  border-left: 1px solid var(--line);
+}
+.tk-root .seg button:hover,
+.tk-modal .seg button:hover,
+.pm-root .seg button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.tk-root .seg button.on,
+.tk-modal .seg button.on,
+.pm-root .seg button.on {
+  background: var(--ink);
+  color: #fff;
+}
+
+.tk-modal .sbtn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.tk-modal .sbtn:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.tk-modal .sbtn.dark {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+.tk-modal .sbtn.dark:hover {
+  opacity: 0.85;
+}
+.tk-modal .sbtn.danger {
+  color: var(--danger);
+  border-color: var(--line);
+}
+.tk-modal .sbtn.danger:hover {
+  background: var(--hover);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* 详情面板里的按钮也走同一套 .sbtn；ui.html 的 .sbtn.danger 是全局的，
+   orbit 之前只在弹窗作用域定义，详情里的删除任务按钮因此是浏览器默认样式。 */
+.tk-root .sbtn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+.tk-root .sbtn:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.tk-root .sbtn.danger {
+  color: var(--danger);
+  border-color: var(--line);
+}
+.tk-root .sbtn.danger:hover {
+  background: var(--hover);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* 全站 Select 组件在清单 / 番茄钟里的尺寸对齐原 .select */
+.tk-filters .sel .sel-btn {
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.tk-filters .tk-fsel-group .sel-btn { width: 104px; }
+.tk-filters .tk-fsel-sort .sel-btn { width: 92px; }
+.tk-filters .tk-fsel-tag .sel-btn,
+.tk-filters .tk-fsel-prio .sel-btn { width: 96px; }
+
+.tk-detail .tk-prio .sel-btn {
+  min-width: 0;
+  width: 62px;
+  height: 28px;
+  font-size: 11.5px;
+}
+.tk-detail .tk-goal-sel .sel-btn { width: 100%; }
+.tk-modal-sel .sel-btn { width: 100%; height: 36px; }
+.tk-mgr-row .tk-mgr-gsel .sel-btn {
+  min-width: 0;
+  width: 96px;
+  height: 32px;
+  font-size: 12px;
+}
+.pm-task .sel .sel-btn { width: 100%; }
+
+/* 弹窗：Teleport 到 .app 内部，absolute 定位跟随卡片圆角裁切 */
+.tk-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 15, 22, 0.26);
+}
+.tk-modal.box2 {
+  z-index: 320;
+}
+.tk-modal.box3 {
+  z-index: 340;
+}
+.tk-modal-box {
+  width: 540px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgba(10, 15, 22, 0.22);
+}
+.tk-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.tk-modal-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.tk-modal-head .mx {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--ink-4);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 5px;
+}
+.tk-modal-head .mx:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+.tk-modal-body {
+  padding: 20px 22px;
+}
+.tk-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--line-soft);
+}
+.tk-mrow {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.tk-mrow .k {
+  width: 74px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+  padding-top: 9px;
+}
+.tk-mrow .v {
+  flex: 1;
+  min-width: 0;
+}
+.tk-mrow .input {
+  height: 36px;
+  font-size: 13.5px;
+}
+.tk-mhint {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 6px;
+  line-height: 1.6;
+}
+
+/* 统一 toast（清单与番茄钟共用，挂在 .app 内，不盖住窗口外阴影区） */
+.tk-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 52px;
+  transform: translateX(-50%) translateY(10px);
+  background: var(--ink);
+  color: #fff;
+  font-size: 12.5px;
+  padding: 9px 16px;
+  border-radius: 8px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s, transform 0.2s;
+  z-index: 400;
+  white-space: nowrap;
+}
+.tk-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+  pointer-events: auto;
+}
+.tk-toast b {
+  margin-left: 10px;
+  cursor: pointer;
+  text-decoration: underline;
+}

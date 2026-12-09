@@ -1,6 +1,10 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import './styles/tokens.css'
+// 清单 / 番茄钟模块：从 ui.html 1:1 搬运的样式与共用控件
+import './styles/tasks.css'
+import './styles/pomodoro.css'
+import './styles/ui-controls.css'
 // Markdown 块级样式：实时预览与分屏阅读共用一套
 import './styles/markdown-blocks.css'
 // 代码块高亮配色：只在 .hljs 类上生效，不会影响界面其它部分

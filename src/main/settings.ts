@@ -1,9 +1,9 @@
 import { app } from 'electron'
-import { readFileSync } from 'fs'
+import { readFileSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { atomicWriteFile } from '../core/fs/atomicWrite'
 import { LAYOUT_DEFAULTS } from '../shared/layout'
-import type { AppSettings } from '../shared/types'
+import type { AppSettings, SessionSnapshot, SessionTab } from '../shared/types'
 
 export type { AppSettings, CloseBehavior, RecentWorkspace } from '../shared/types'
 
@@ -35,6 +35,8 @@ function defaults(): AppSettings {
     skipWorkspacePrompt: false,
     defaultWorkspaceDir: defaultWorkspaceDir(),
     startupPage: 'restore',
+    // 第一次启动没有"上次位置"，由界面回落到工作台
+    lastSession: null,
     theme: 'light',
     rememberWindowPos: true,
     sidebarDefaultExpanded: true,
@@ -71,4 +73,86 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
 
 export function settingsFilePath(): string {
   return settingsPath()
+}
+
+/**
+ * 同步写设置，只给「进程马上就要退出」的场景用（关窗前记录会话位置）。
+ * 异步写还没落盘进程就没了，所以这里同步写完再返回；
+ * 仍然走 临时文件 + rename 的原子替换，不会把设置文件写成半截。
+ *
+ * @throws 目标文件被占用等 IO 错误；调用方负责吞掉，退出流程不该因此中断
+ */
+export function saveSettingsSync(patch: Partial<AppSettings>): AppSettings {
+  const next = { ...loadSettings(), ...patch }
+  const target = settingsPath()
+  const tmp = `${target}.tmp`
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8')
+  renameSync(tmp, target)
+  cache = next
+  return next
+}
+
+/** 快照里的字符串数组收一收：只留非空字符串，并限个数量 */
+function cleanStringList(raw: unknown, limit: number): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item) continue
+    out.push(item)
+    if (out.length >= limit) break
+  }
+  return out
+}
+
+/**
+ * 清洗渲染进程上报的会话快照。
+ * 这份数据来自渲染进程、还会被写进 settings.json，所以按字段白名单过一遍：
+ * 类型不对的丢掉、数值钳到合理区间、条目数量封顶，坏数据不会把设置文件写成一团。
+ *
+ * @returns 缺少所属工作区（root）时返回 null，没有归属的快照没法还原
+ */
+export function sanitizeSession(raw: unknown): SessionSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null
+  const src = raw as Record<string, unknown>
+
+  const root = typeof src.root === 'string' ? src.root : ''
+  if (!root) return null
+
+  const tabs: SessionTab[] = []
+  if (Array.isArray(src.tabs)) {
+    for (const item of src.tabs) {
+      if (!item || typeof item !== 'object') continue
+      const tab = item as Record<string, unknown>
+      if (typeof tab.relPath !== 'string' || !tab.relPath) continue
+      tabs.push({ relPath: tab.relPath, kind: tab.kind === 'file' ? 'file' : 'note' })
+      if (tabs.length >= 30) break
+    }
+  }
+
+  let cursor: { offset: number; line: number } | null = null
+  if (src.cursor && typeof src.cursor === 'object') {
+    const c = src.cursor as Record<string, unknown>
+    const offset =
+      typeof c.offset === 'number' && Number.isFinite(c.offset) ? Math.max(0, Math.round(c.offset)) : 0
+    const line = typeof c.line === 'number' && Number.isFinite(c.line) ? Math.max(1, Math.round(c.line)) : 1
+    cursor = { offset, line }
+  }
+
+  const scrollRatio =
+    typeof src.scrollRatio === 'number' && Number.isFinite(src.scrollRatio)
+      ? Math.min(1, Math.max(0, src.scrollRatio))
+      : 0
+
+  return {
+    root,
+    view: typeof src.view === 'string' && src.view ? src.view : 'dashboard',
+    mode: src.mode === 'source' || src.mode === 'split' ? src.mode : 'live',
+    tabs,
+    active: typeof src.active === 'string' && src.active ? src.active : null,
+    cursor,
+    scrollRatio,
+    expandedDirs: cleanStringList(src.expandedDirs, 200),
+    outlineOpen: src.outlineOpen !== false,
+    savedAt: typeof src.savedAt === 'string' ? src.savedAt : new Date().toISOString()
+  }
 }

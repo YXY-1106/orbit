@@ -20,7 +20,7 @@ import { livePreview } from '../editor/livePreview'
 import { hydrateMermaid, renderMarkdown } from '../editor/markdownPipeline'
 import { buildPrintableHtml } from '../editor/exportHtml'
 import { dirOf } from '../editor/assets'
-import { editorStates, getText, notes } from '../stores/notes'
+import { editorStates, caret, getText, notes } from '../stores/notes'
 import { workspace } from '../composables/useWorkspace'
 import type { WorkspaceNode } from '../../../shared/types'
 
@@ -342,6 +342,44 @@ function syncScroll(): void {
   preview.scrollTop = ratio * Math.max(0, preview.scrollHeight - preview.clientHeight)
 }
 
+/**
+ * 记下滚动位置（比例而不是像素：下次正文长度可能变了）。
+ * 与 syncScroll 分开，是因为分屏以外的模式也要记。
+ */
+function rememberScroll(): void {
+  if (!view) return
+  const scroller = view.scrollDOM
+  const range = scroller.scrollHeight - scroller.clientHeight
+  caret.relPath = props.relPath
+  caret.scrollRatio = range > 0 ? Math.min(1, Math.max(0, scroller.scrollTop / range)) : 0
+}
+
+/**
+ * 把启动时记下的光标/滚动放回去。
+ * 偏移越界（正文被删短了）就退回行号，行号也越界就落回文首。
+ * 用 requestAnimationFrame 再滚一次：setState 之后行高还没量出来，
+ * 立刻读 scrollHeight 拿到的是旧值，滚动比例会算歪。
+ */
+function applyPendingCursor(): void {
+  const pending = notes.pendingCursor
+  if (!view || !pending || pending.relPath !== props.relPath) return
+  notes.pendingCursor = null
+
+  const doc = view.state.doc
+  let pos = pending.offset
+  if (pos < 0 || pos > doc.length) {
+    pos = doc.line(Math.min(Math.max(1, pending.line), doc.lines)).from
+  }
+  view.dispatch({ selection: { anchor: pos }, scrollIntoView: false })
+
+  requestAnimationFrame(() => {
+    if (!view) return
+    const scroller = view.scrollDOM
+    const range = scroller.scrollHeight - scroller.clientHeight
+    if (range > 0) scroller.scrollTop = pending.scrollRatio * range
+  })
+}
+
 function createState(relPath: string): EditorState {
   return EditorState.create({
     doc: getText(relPath),
@@ -379,6 +417,9 @@ function createState(relPath: string): EditorState {
         if (!update.docChanged && !update.selectionSet) return
         // 每次改动/移动光标都缓存状态，切标签时原样恢复
         editorStates.set(props.relPath, update.state)
+        // 顺便记下"光标停在哪个字符"，退出时写进会话快照
+        caret.relPath = props.relPath
+        caret.offset = update.state.selection.main.head
         // 文档或光标变了，命中序号要跟着刷新
         if (findOpen.value) refreshHits(update.state)
         if (update.docChanged) {
@@ -398,14 +439,18 @@ onMounted(() => {
     state: cached ?? createState(props.relPath)
   })
   view.scrollDOM.addEventListener('scroll', syncScroll, { passive: true })
+  view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
   if (props.mode === 'split') renderNow(view.state.doc.toString())
   view.focus()
+  // 启动恢复：快照里的光标位置可能比编辑器先到，这里补上
+  applyPendingCursor()
 })
 
 onBeforeUnmount(() => {
   if (renderTimer) clearTimeout(renderTimer)
   if (view) {
     view.scrollDOM.removeEventListener('scroll', syncScroll)
+    view.scrollDOM.removeEventListener('scroll', rememberScroll)
     editorStates.set(props.relPath, view.state)
     view.destroy()
     view = null
@@ -424,8 +469,13 @@ watch(
     view.setState(cached ?? createState(next))
     if (props.mode === 'split') renderNow(view.state.doc.toString())
     view.focus()
+    // 恢复流程可能比编辑器挂载晚（标签是异步读盘的），换到目标笔记时再试一次
+    applyPendingCursor()
   }
 )
+
+// 快照里的光标位置是异步读出来的：编辑器已经挂在那儿时靠这条补上
+watch(() => notes.pendingCursor, applyPendingCursor)
 
 // 切模式：源码/实时预览只重配装饰；分屏再渲染一次右侧
 watch(

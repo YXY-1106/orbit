@@ -15,8 +15,8 @@ const items: NavItem[] = [
   { key: 'countdowns', label: '倒数日' },
   { key: 'notes', label: '笔记' },
   { key: 'mindmap', label: '脑图', version: 'v2.0' },
-  { key: 'tasks', label: '清单', version: 'v3.0' },
-  { key: 'pomodoro', label: '番茄钟', version: 'v3.1' }
+  { key: 'tasks', label: '清单' },
+  { key: 'pomodoro', label: '番茄钟' }
 ]
 
 /** 未就绪的模块不响应点击，避免跳到不存在的视图 */

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { pm } from '../stores/pomodoro'
+
 /**
  * M1 占位。个人资料将保存在工作区根目录的 profile.md，
  * 与笔记同为可读写的纯文本，不写进应用私有配置。
@@ -24,6 +26,10 @@
       <div class="row-item">
         <span class="k">当前目标</span>
         <span class="v">2027 年通过自考本科全部课程</span>
+      </div>
+      <div class="row-item">
+        <span class="k">累计番茄</span>
+        <span class="v mono">{{ pm.records.length }} 个</span>
       </div>
       <div class="row-item">
         <span class="k">存放位置</span>

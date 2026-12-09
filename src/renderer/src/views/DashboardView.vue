@@ -14,6 +14,9 @@ import {
   sortedCountdowns
 } from '../stores/goals'
 import { notes } from '../stores/notes'
+import * as T from '../stores/tasks'
+import * as P from '../stores/pomodoro'
+import { MODE_LABEL, pm, pmSecond } from '../stores/pomodoro'
 import type { Countdown, RecentNote, WorkspaceNode } from '../../../shared/types'
 
 /**
@@ -35,15 +38,19 @@ const recent = ref<RecentNote[]>([])
 const goalFilter = ref('all')
 
 let offGoals: (() => void) | null = null
+let offTasks: (() => void) | null = null
 
 onMounted(() => {
   void loadGoals()
   void loadRecent()
+  void T.loadTasks()
   offGoals = window.orbit.goals.onChanged(() => void loadGoals(true))
+  offTasks = window.orbit.tasks.onChanged(() => void T.loadTasks(true))
 })
 
 onUnmounted(() => {
   offGoals?.()
+  offTasks?.()
 })
 
 // 换工作区后：笔记与目标都要重读
@@ -52,6 +59,7 @@ watch(
   () => {
     void loadGoals(true)
     void loadRecent()
+    void T.loadTasks(true)
   }
 )
 
@@ -106,6 +114,35 @@ const noteTotal = computed(() => {
 
 /** 目标总数 */
 const goalTotal = computed(() => goals.nodes.filter((n) => n.kind === 'goal').length)
+
+/** 未完成待办数（工作台真实数据，不再写死） */
+const todoTotal = computed(
+  () => T.allItems().filter((i) => i.task.status !== 'done').length
+)
+
+/* ------------------------------------------------------------------
+   工作台专注卡片
+   ------------------------------------------------------------------ */
+
+/** 依赖 pmSecond 每秒刷新；切走再回来时时间也是对的 */
+const pmLeft = computed(() => {
+  void pmSecond.value
+  return P.remaining()
+})
+const pmTotal = computed(() => P.duration(pm.state.mode))
+const pmTime = computed(() => P.fmt(pmLeft.value))
+const pmProgress = computed(() =>
+  Math.max(0, Math.min(100, (1 - pmLeft.value / pmTotal.value) * 100))
+)
+
+/** 快速开始：新建任务进清单，开始番茄钟进页面并立刻计时 */
+function quickTask(): void {
+  emit('navigate', 'tasks')
+}
+function quickPomodoro(): void {
+  emit('navigate', 'pomodoro')
+  P.start()
+}
 
 /* ------------------------------------------------------------------
    目标速览
@@ -206,14 +243,36 @@ function dirText(dir: string): string {
         <div class="cap">笔记</div>
         <div class="num">{{ noteTotal }}<span class="unit">篇</span></div>
       </div>
-      <div class="stat dim">
-        <div class="cap">待办<span class="chip">v3.0</span></div>
-        <div class="num">—</div>
+      <div class="stat">
+        <div class="cap">待办</div>
+        <div class="num">{{ todoTotal }}<span class="unit">项</span></div>
       </div>
-      <div class="stat dim">
-        <div class="cap">打卡<span class="chip">v3.1</span></div>
-        <div class="num">—</div>
+      <div class="stat">
+        <div class="cap">番茄</div>
+        <div class="num">{{ pm.records.length }}<span class="unit">个</span></div>
       </div>
+    </div>
+
+    <!-- 专注状态 -->
+    <div class="sec-head">
+      <h2>专注状态</h2>
+      <span class="more" @click="emit('navigate', 'pomodoro')">进入番茄钟 ›</span>
+    </div>
+    <div
+      class="pm-dash"
+      style="margin-bottom: 42px"
+      :data-mode="pm.state.mode"
+      @click="emit('navigate', 'pomodoro')"
+    >
+      <div class="pm-dash-info">
+        <div class="pm-dash-phase">
+          {{ MODE_LABEL[pm.state.mode] }}{{ pm.state.running ? ' · 进行中' : '' }}
+        </div>
+        <div class="pm-dash-task">{{ P.currentTask() }}</div>
+        <div class="pm-dash-bar"><i :style="{ width: `${pmProgress}%` }"></i></div>
+      </div>
+      <div class="pm-dash-time">{{ pmTime }}</div>
+      <button class="btn" @click.stop="P.toggle()">{{ pm.state.running ? '暂停' : '开始' }}</button>
     </div>
 
     <!-- 最近笔记 -->
@@ -310,8 +369,8 @@ function dirText(dir: string): string {
     <div class="actions">
       <button class="btn" @click="emit('navigate', 'notes')">新建笔记</button>
       <button class="btn ghost" disabled>新建脑图<span class="tag">v2.0</span></button>
-      <button class="btn ghost" disabled>新建任务<span class="tag">v3.0</span></button>
-      <button class="btn ghost" disabled>开始番茄钟<span class="tag">v3.1</span></button>
+      <button class="btn" @click="quickTask">新建任务</button>
+      <button class="btn" @click="quickPomodoro">开始番茄钟</button>
     </div>
   </div>
 </template>

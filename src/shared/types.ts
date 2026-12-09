@@ -13,6 +13,40 @@ export interface RecentWorkspace {
   lastOpenedAt: string
 }
 
+/** 会话快照里的一个标签页；kind 与 NoteTab.kind 一致 */
+export interface SessionTab {
+  relPath: string
+  kind: 'note' | 'file'
+}
+
+/**
+ * 会话快照：上次退出时"人停在哪"。
+ * 下次启动按它把模块、标签、光标、文件树展开状态一起放回去，
+ * 不用重新点一遍才回到昨天写的那一行。
+ */
+export interface SessionSnapshot {
+  /** 快照属于哪个工作区；和当前打开的工作区不一致时整份丢弃 */
+  root: string
+  /** 侧栏所在的模块 id，取值见 renderer 的 VIEW_IDS */
+  view: string
+  /** 编辑器视图：实时预览 / 源码 / 分屏 */
+  mode: 'live' | 'source' | 'split'
+  /** 打开过的标签页，顺序即标签顺序 */
+  tabs: SessionTab[]
+  /** 当前激活的标签；null 表示没开任何笔记 */
+  active: string | null
+  /** 光标位置：offset 是文档内字符偏移，line 是行号（1 起）作为越界兜底 */
+  cursor: { offset: number; line: number } | null
+  /** 编辑器滚动比例 0-1，正文变长变短也能大致回到原位 */
+  scrollRatio: number
+  /** 文件树里展开的目录 */
+  expandedDirs: string[]
+  /** 右侧大纲栏是否展开 */
+  outlineOpen: boolean
+  /** 记录时间（ISO），排查问题时用 */
+  savedAt: string
+}
+
 export interface AppSettings {
   closeBehavior: CloseBehavior
   /** 侧栏是否收起，下次启动沿用 */
@@ -33,6 +67,8 @@ export interface AppSettings {
   defaultWorkspaceDir: string
   /** 启动时默认页面：restore | dash | note */
   startupPage: 'restore' | 'dash' | 'note'
+  /** 上次退出时的位置快照，启动时按 startupPage 决定还原到什么程度 */
+  lastSession: SessionSnapshot | null
   /** 界面主题：light | dark */
   theme: 'light' | 'dark'
   /** 是否记住窗口位置和大小 */
@@ -208,4 +244,143 @@ export interface SearchHit {
   snippet: string
   /** 命中所在行（1 起），用于打开后跳转 */
   line: number
+}
+
+/* ------------------------------------------------------------------
+   清单（v3.0）
+   一个工作区一份 meta/tasks.json：分组名册 + 若干清单，每个清单带自己的任务。
+   字段与 ui.html 草图一致，方便直接把草图数据搬进来。
+   ------------------------------------------------------------------ */
+
+export type TaskStatus = 'todo' | 'doing' | 'done'
+export type TaskPriority = 'high' | 'medium' | 'low'
+
+export interface Subtask {
+  id: string
+  title: string
+  done: boolean
+}
+
+export interface Task {
+  id: string
+  title: string
+  status: TaskStatus
+  priority: TaskPriority | null
+  tags: string[]
+  /** 截止日期 YYYY-MM-DD */
+  due: string | null
+  /** 开始日期 YYYY-MM-DD */
+  start: string | null
+  /** 计划日期 YYYY-MM-DD */
+  scheduled: string | null
+  /** 预估分钟数 */
+  estimate: number | null
+  subtasks: Subtask[]
+  /** 绑定的目标 id（来自 goals.json），null 表示未关联 */
+  goal: string | null
+  note: string
+  createdAt: string
+  doneAt: string | null
+}
+
+export interface TaskList {
+  id: string
+  name: string
+  /** 分组名，空串表示未分组 */
+  group: string
+  /** 置顶：排在所属分组第一位 */
+  pinned?: boolean
+  tasks: Task[]
+}
+
+export interface TasksFile {
+  version: number
+  /** 分组显示顺序名册，允许空分组存在 */
+  groups: string[]
+  lists: TaskList[]
+}
+
+/* ------------------------------------------------------------------
+   番茄钟（v3.1）
+   设置、记录与运行状态放用户数据目录，跨工作区共用。
+   ------------------------------------------------------------------ */
+
+export type PomodoroMode = 'focus' | 'short' | 'long'
+
+export interface PomodoroSettings {
+  /** 专注分钟 */
+  focus: number
+  /** 短休息分钟 */
+  short: number
+  /** 长休息分钟 */
+  long: number
+  /** 每几个番茄一次长休息 */
+  longEvery: number
+  /** 每日目标番茄数 */
+  goal: number
+  autoBreak: boolean
+  autoFocus: boolean
+  sound: boolean
+  notify: boolean
+}
+
+export interface PomodoroRecord {
+  id: string
+  /** 完成时间戳（ms） */
+  at: number
+  /** 本次专注分钟数 */
+  minutes: number
+  /** 完成时的任务名（快照，任务后来改名/删除也不影响历史） */
+  task: string
+}
+
+export interface PomodoroState {
+  mode: PomodoroMode
+  /** 剩余毫秒；running 时以 endAt 为准 */
+  remaining: number
+  running: boolean
+  /** 运行中的结束时间戳（ms），null 表示未运行 */
+  endAt: number | null
+  /** 当前轮次已完成的番茄数（清空记录时归零） */
+  completed: number
+  /** 绑定的任务 id（来自 tasks.json） */
+  taskId: string
+  /** 自定义任务名，非空时优先于 taskId */
+  taskLabel: string
+}
+
+export interface PomodoroData {
+  version: number
+  settings: PomodoroSettings
+  records: PomodoroRecord[]
+  state: PomodoroState
+}
+
+/** 小窗发来的控制指令 */
+export type PomodoroPipAction =
+  | 'toggle'
+  | 'reset'
+  | 'skip'
+  | 'close'
+  | 'maximize'
+  | 'mode:focus'
+  | 'mode:short'
+  | 'mode:long'
+
+/** 小窗 / 全屏窗口每次渲染需要的状态快照 */
+export interface PomodoroPipView {
+  mode: PomodoroMode
+  modeLabel: string
+  time: string
+  task: string
+  /** 0-100 的进度，小窗进度条用 */
+  progress: number
+  /** 0-1 的剩余比例，全屏圆环用 */
+  remainingRatio: number
+  running: boolean
+  /** 全屏下的状态文案 / 阶段 / 按钮文案 / 圆点 */
+  label: string
+  phase: string
+  toggleLabel: string
+  dots: { count: number; done: number }
 }

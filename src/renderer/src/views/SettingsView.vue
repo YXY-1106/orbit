@@ -15,6 +15,7 @@ const settings = ref<AppSettings>({
   skipWorkspacePrompt: false,
   defaultWorkspaceDir: '',
   startupPage: 'restore',
+  lastSession: null,
   theme: 'light',
   rememberWindowPos: true,
   sidebarDefaultExpanded: true,
