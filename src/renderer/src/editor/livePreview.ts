@@ -87,7 +87,13 @@ const previewTheme = EditorView.theme({
     boxSizing: 'border-box'
   },
   '.cm-lp-table-scroll': { overflowX: 'auto' },
-  // 悬停控件：默认淡出且不可点，鼠标进表格或菜单打开时才出现
+  // 悬停控件：默认透明，鼠标进表格或菜单打开时才显现。
+  //
+  // 注意：这里只用 opacity 控制可见性，不能用 pointerEvents: none。
+  // pointer-events 会参与命中测试——鼠标快速移入点击时，mousedown 那一刻
+  // 按钮还是 none，事件就穿透到下面的表头单元格，于是「点了按钮又选中右上角那格」。
+  // 按钮本来就贴着表头，穿透后正好落在 th 上。保持 pointerEvents: auto，
+  // 让命中测试永远认按钮，事件再由按钮自己的处理器挡掉（preventDefault + stopPropagation）。
   '.cm-lp-table-more, .cm-lp-table-add': {
     position: 'absolute',
     display: 'flex',
@@ -102,7 +108,7 @@ const previewTheme = EditorView.theme({
     lineHeight: '1',
     cursor: 'pointer',
     opacity: '0',
-    pointerEvents: 'none',
+    pointerEvents: 'auto',
     transition: 'opacity .14s, border-color .14s, color .14s'
   },
   // 控件按「表格本体」定位：外层容器的 10px 上内边距把表格推下来了，
@@ -127,7 +133,7 @@ const previewTheme = EditorView.theme({
     height: '20px'
   },
   '.cm-lp-table:hover .cm-lp-table-more, .cm-lp-table:hover .cm-lp-table-add, .cm-lp-table.is-open .cm-lp-table-more, .cm-lp-table.is-open .cm-lp-table-add':
-    { opacity: '1', pointerEvents: 'auto' },
+    { opacity: '1' },
   '.cm-lp-table-more:hover, .cm-lp-table-add:hover': {
     borderColor: 'var(--ink-4)',
     color: 'var(--ink)'
@@ -1292,14 +1298,30 @@ class TableWidget extends WidgetType {
     let targetCol = 0
     let targetCell: HTMLElement | null = null
 
-    /** 控件按钮统一初始化：都要挡掉 mousedown，否则编辑器先抢焦点、组件会被重建 */
+    /**
+     * 控件按钮统一初始化。
+     *
+     * 必须同时做三件事，否则点按钮会顺手把光标放进旁边的单元格：
+     * 1. preventDefault —— 不让浏览器把焦点从编辑器挪到按钮上，否则组件会被重建；
+     * 2. stopPropagation —— 让事件根本到不了 contentDOM。
+     *    只做 preventDefault 是不够的：CM6 的 eventBelongsToEditor 开头就有
+     *    `if (event.defaultPrevented) return false`，于是 ignoreEvent 根本不会被调用，
+     *    后续的 click 事件照样畅通无阻地进入编辑器，浏览器原生选区就把光标放到了
+     *    按钮坐标处——而按钮贴着表头，看起来就是「点了按钮又选中了右上角单元格」。
+     * 3. click 也一并拦住，双保险。
+     */
     const makeButton = (className: string, label: string, title: string): HTMLButtonElement => {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = className
       button.textContent = label
       button.title = title
-      button.addEventListener('mousedown', (e) => e.preventDefault())
+      const shield = (e: Event) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      button.addEventListener('mousedown', shield)
+      button.addEventListener('click', (e) => e.stopPropagation())
       return button
     }
 
