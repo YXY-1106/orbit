@@ -58,11 +58,33 @@ const previewTheme = EditorView.theme({
   '.cm-lp-flash-sep': { color: 'var(--ink-4)' },
   // 外层只做定位锚点，横向滚动交给内层：
   // 控件挂在外层才不会被滚动容器裁掉（旧工具条就是这样被裁、又压在表头上的）
+  //
+  // 纵向间距一律用 padding，不用 margin —— 这是光标错位的根因：
+  // CM6 按元素 rect 累加行高，margin 不在 rect 内、也不计入高度表，
+  // 每个带纵向 margin 的块级 widget 都让下方内容少算一截，误差逐块累积。
   '.cm-lp-table': {
     position: 'relative',
-    margin: '10px 0 14px',
+    padding: '10px 26px 38px 0', // 上 10 / 下 24+14：原 margin 10/14 折算进 padding
     // 右侧与底部留出控件槽位，表格本体不会压到它们
-    padding: '0 26px 24px 0'
+    boxSizing: 'border-box'
+  },
+  // 代码块 / HTML 块 / Mermaid 的 class 与分屏阅读共用（styles/markdown-blocks.css），
+  // 那里写的是 margin。编辑器里必须换成 padding，否则块下方的光标整行错位。
+  // 用更高特异性只覆盖编辑器内的实例，阅读模式不受影响。
+  '.cm-content > .md-code-wrap': {
+    margin: '0',
+    padding: '12px 0', // 等于原 margin: 12px 0
+    boxSizing: 'border-box'
+  },
+  '.cm-content > .md-html-block': {
+    margin: '0',
+    padding: '12px 0',
+    boxSizing: 'border-box'
+  },
+  '.cm-content > .md-mermaid': {
+    margin: '0',
+    padding: '14px 0',
+    boxSizing: 'border-box'
   },
   '.cm-lp-table-scroll': { overflowX: 'auto' },
   // 悬停控件：默认淡出且不可点，鼠标进表格或菜单打开时才出现
@@ -83,19 +105,21 @@ const previewTheme = EditorView.theme({
     pointerEvents: 'none',
     transition: 'opacity .14s, border-color .14s, color .14s'
   },
-  '.cm-lp-table-more': { top: '0', right: '0', width: '22px', height: '20px' },
+  // 控件按「表格本体」定位：外层容器的 10px 上内边距把表格推下来了，
+  // 绝对定位的 top 要补回去，否则按钮会浮在表格上方 10px 处
+  '.cm-lp-table-more': { top: '10px', right: '0', width: '22px', height: '20px' },
   // 右侧加列：在表格区域内垂直居中（底部槽位不算进去）
   '.cm-lp-table-add-col': {
-    top: '0',
+    top: '10px',
     bottom: '24px',
     right: '0',
     margin: 'auto 0',
     width: '22px',
     height: '24px'
   },
-  // 底部加行：在表格区域内水平居中（右侧槽位不算进去）
+  // 底部加行：贴着表格本体的下边缘（下方 24px 是控件槽位、再往下 14px 是块间距）
   '.cm-lp-table-add-row': {
-    bottom: '0',
+    bottom: '24px',
     left: '0',
     right: '26px',
     margin: '0 auto',
@@ -111,7 +135,7 @@ const previewTheme = EditorView.theme({
   // 表格操作菜单：浮在表格右上，样式与 DatePicker 的浮层一致
   '.cm-lp-table-menu': {
     position: 'absolute',
-    top: '24px',
+    top: '34px', // 10px 上内边距 + 按钮 20px + 4px 间隔
     right: '0',
     zIndex: '3',
     minWidth: '168px',
@@ -194,13 +218,14 @@ const previewTheme = EditorView.theme({
   '.cm-lp-fn-def': { fontSize: '12.5px', color: 'var(--ink-3)', paddingTop: '4px' },
   '.cm-lp-fn-mark': { color: 'var(--ink-3)', paddingRight: '4px' },
   '.cm-lp-quote': { borderLeft: '2px solid var(--line)', paddingLeft: '12px', color: 'var(--ink-3)' },
-  '.cm-lp-hr': { display: 'block', borderTop: '1px solid var(--line)', margin: '14px 0' },
+  // 分割线：纵向间距用 padding，margin 会让下方光标错行
+  '.cm-lp-hr': { display: 'block', borderTop: '1px solid var(--line)', margin: '0', padding: '14px 0' },
   '.cm-lp-pdf-card': {
     display: 'flex',
     alignItems: 'center',
     gap: '10px',
-    padding: '9px 12px',
-    margin: '10px 0',
+    padding: '19px 12px', // 原 9px + margin 10px，纵向间距并入 padding
+    margin: '0',
     border: '1px solid var(--line)',
     borderRadius: '8px',
     background: 'var(--hover)',
@@ -238,9 +263,9 @@ const previewTheme = EditorView.theme({
     accentColor: 'var(--ink)',
     cursor: 'pointer'
   },
-  '.cm-lp-img': { maxWidth: '100%', borderRadius: '8px', margin: '6px 0', display: 'block' },
+  '.cm-lp-img': { maxWidth: '100%', borderRadius: '8px', margin: '0', padding: '6px 0', display: 'block', boxSizing: 'border-box' },
   // Mermaid 图：宽度跟随内容区，过高时横向滚动
-  '.cm-lp-mermaid': { margin: '12px 0', overflowX: 'auto', textAlign: 'center' },
+  '.cm-lp-mermaid': { padding: '12px 0', overflowX: 'auto', textAlign: 'center' },
   '.cm-lp-mermaid svg': { maxWidth: '100%', height: 'auto' },
   '.cm-lp-mermaid-loading': { color: 'var(--ink-4)', fontSize: '12px', fontFamily: 'var(--font-sans)' },
   '.cm-lp-mermaid-error': {
@@ -311,7 +336,7 @@ const previewTheme = EditorView.theme({
     verticalAlign: '1px'
   },
   // 公式
-  '.cm-lp-math-block': { display: 'block', margin: '10px 0', overflowX: 'auto', overflowY: 'hidden' },
+  '.cm-lp-math-block': { display: 'block', padding: '10px 0', overflowX: 'auto', overflowY: 'hidden' },
   '.cm-lp-math-error': { color: 'var(--ink-3)', fontFamily: 'var(--font-mono)' },
   // 代码块右上角的复制按钮：默认淡出，悬停整块时出现
   '.cm-lp-fm-hidden': { height: '0', lineHeight: '0', fontSize: '0', padding: '0', margin: '0', overflow: 'hidden' },
@@ -324,8 +349,8 @@ const previewTheme = EditorView.theme({
     color: 'var(--ink-3)',
     border: '1px dashed var(--line)',
     borderRadius: '6px',
-    padding: '5px 10px',
-    margin: '2px 0 10px',
+    padding: '7px 10px 15px', // 原 5px/2px+10px，纵向间距并入 padding
+    margin: '0',
     cursor: 'pointer'
   },
   '.cm-lp-fm:hover': { color: 'var(--ink)', borderColor: 'var(--ink-4)' }
@@ -1408,12 +1433,19 @@ class TableWidget extends WidgetType {
   }
 
   /**
-   * 编辑框里的键盘 / 输入事件交给浏览器处理。
-   * 编辑器默认会接管 Enter、input 这类事件，不放手的话输入框里敲字会被吞掉。
+   * 表格内部的一切交互都不交给编辑器。
+   *
+   * CM6 在 mousedown / click 时用 eventBelongsToEditor 沿 target 往上找 widget，
+   * 只要 widget 的 ignoreEvent 返回 true 就整条事件链都不处理。
+   * 以前这里只豁免了单元格里的输入框，控件按钮和菜单没被豁免——
+   * 点「⋯」时编辑器照常在自己那边放光标 / 记选区原点，按钮又恰好贴在表头下方，
+   * 于是看起来像「点了按钮，又顺手选中了别的格子」。
    */
   ignoreEvent(event: Event): boolean {
     const target = event.target
-    return target instanceof HTMLElement && !!target.closest('.cm-lp-table-cell-input')
+    if (!(target instanceof HTMLElement)) return false
+    // 表格内的一切（单元格、就地编辑框、⋯ 菜单、+ 按钮）都由 widget 自己处理
+    return !!target.closest('.cm-lp-table')
   }
 }
 
