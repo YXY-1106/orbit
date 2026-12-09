@@ -1469,6 +1469,22 @@ class TableWidget extends WidgetType {
     // 表格内的一切（单元格、就地编辑框、⋯ 菜单、+ 按钮）都由 widget 自己处理
     return !!target.closest('.cm-lp-table')
   }
+
+  /**
+   * 键盘事件不能被 ignoreEvent 豁免。
+   *
+   * 这是上一轮修「点 ⋯ 误选表头」时留下的坑：那时为了让鼠标事件整条不进编辑器，
+   * 把 `.cm-lp-table` 里的一切都返回 true。但 CM6 里 ignoreEvent 对 keydown 同样生效，
+   * 于是点在单元格上打开就地编辑框后按 ↓ / ↑，方向键被彻底吞掉——既不动输入框，
+   * 也不会挪到下一格，看起来就是「光标卡在原来那一行、按方向键没反应」。
+   * 键盘只该交给真正持有焦点的那个元素：输入框有自己的 keydown 处理，其余（比如菜单
+   * 按钮、表格本体）一律交还编辑器，让默认的按键行为照常生效。
+   */
+  ignoreKeyboardEvent(event: KeyboardEvent): boolean {
+    const target = event.target
+    if (target instanceof HTMLElement && target.closest('.cm-lp-table-cell-input')) return true
+    return false
+  }
 }
 
 class HrWidget extends WidgetType {
