@@ -247,6 +247,9 @@ async function saveImage(
   }
 }
 
+/** 导出 PDF 时等待图片的总超时（毫秒）：外部图片可能一直不返回，不能无限等（MD-021） */
+const PDF_IMAGE_TIMEOUT_MS = 8000
+
 /**
  * 导出 PDF：把渲染好的独立 HTML 写进临时文件，交给隐藏窗口打印。
  * 参数 source：发起导出的窗口（用来挂保存对话框）；title：默认文件名；html：完整文档。
@@ -276,12 +279,23 @@ async function exportPdf(
   try {
     await fs.writeFile(temp, html, 'utf8')
     await printer.loadFile(temp)
-    // 图片是异步解码的，不等它加载完直接打印，PDF 里会是一片空白
-    await printer.webContents
+    // 图片是异步解码的，不等它加载完直接打印，PDF 里会是一片空白。
+    // 但网络图片遇到限速/热链保护时可能一直不返回，所以最多等 8 秒：
+    // 超时就带着尚未加载的图片继续导出，不能把保存对话框一直卡住（MD-021）
+    let imageTimer: ReturnType<typeof setTimeout> | undefined
+    const imagesReady = printer.webContents
       .executeJavaScript(
         'Promise.all([...document.images].map((img) => (img.complete ? true : new Promise((r) => { img.onload = r; img.onerror = r }))))'
       )
       .catch(() => undefined)
+    await Promise.race([
+      imagesReady,
+      new Promise<void>((resolve) => {
+        imageTimer = setTimeout(resolve, PDF_IMAGE_TIMEOUT_MS)
+      })
+    ])
+    // 图片提前加载完就清掉定时器，别让它空转
+    if (imageTimer) clearTimeout(imageTimer)
 
     const data = await printer.webContents.printToPDF({
       printBackground: true,

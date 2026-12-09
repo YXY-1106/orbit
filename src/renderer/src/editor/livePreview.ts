@@ -56,35 +56,116 @@ const previewTheme = EditorView.theme({
   '.cm-lp-highlight': { background: '#e9edf1', borderRadius: '3px', padding: '0 1px' },
   '.cm-lp-flash': { borderLeft: '2px solid var(--ink-4)', paddingLeft: '10px' },
   '.cm-lp-flash-sep': { color: 'var(--ink-4)' },
-  '.cm-lp-table': { position: 'relative', margin: '10px 0 14px', overflowX: 'auto' },
-  // 表格悬停工具条：默认淡出，鼠标进表格才出现
-  '.cm-lp-table-bar': {
-    position: 'absolute',
-    top: '-9px',
-    right: '0',
-    display: 'flex',
-    gap: '4px',
-    opacity: '0',
-    transition: 'opacity .14s',
-    zIndex: '2'
+  // 外层只做定位锚点，横向滚动交给内层：
+  // 控件挂在外层才不会被滚动容器裁掉（旧工具条就是这样被裁、又压在表头上的）
+  '.cm-lp-table': {
+    position: 'relative',
+    margin: '10px 0 14px',
+    // 右侧与底部留出控件槽位，表格本体不会压到它们
+    padding: '0 26px 24px 0'
   },
-  '.cm-lp-table:hover .cm-lp-table-bar': { opacity: '1' },
-  '.cm-lp-table-bar button': {
-    height: '20px',
-    padding: '0 7px',
+  '.cm-lp-table-scroll': { overflowX: 'auto' },
+  // 悬停控件：默认淡出且不可点，鼠标进表格或菜单打开时才出现
+  '.cm-lp-table-more, .cm-lp-table-add': {
+    position: 'absolute',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '0',
     border: '1px solid var(--line)',
     borderRadius: '5px',
     background: 'var(--paper)',
     color: 'var(--ink-3)',
-    fontSize: '11px',
+    fontSize: '13px',
+    lineHeight: '1',
+    cursor: 'pointer',
+    opacity: '0',
+    pointerEvents: 'none',
+    transition: 'opacity .14s, border-color .14s, color .14s'
+  },
+  '.cm-lp-table-more': { top: '0', right: '0', width: '22px', height: '20px' },
+  // 右侧加列：在表格区域内垂直居中（底部槽位不算进去）
+  '.cm-lp-table-add-col': {
+    top: '0',
+    bottom: '24px',
+    right: '0',
+    margin: 'auto 0',
+    width: '22px',
+    height: '24px'
+  },
+  // 底部加行：在表格区域内水平居中（右侧槽位不算进去）
+  '.cm-lp-table-add-row': {
+    bottom: '0',
+    left: '0',
+    right: '26px',
+    margin: '0 auto',
+    width: '24px',
+    height: '20px'
+  },
+  '.cm-lp-table:hover .cm-lp-table-more, .cm-lp-table:hover .cm-lp-table-add, .cm-lp-table.is-open .cm-lp-table-more, .cm-lp-table.is-open .cm-lp-table-add':
+    { opacity: '1', pointerEvents: 'auto' },
+  '.cm-lp-table-more:hover, .cm-lp-table-add:hover': {
+    borderColor: 'var(--ink-4)',
+    color: 'var(--ink)'
+  },
+  // 表格操作菜单：浮在表格右上，样式与 DatePicker 的浮层一致
+  '.cm-lp-table-menu': {
+    position: 'absolute',
+    top: '24px',
+    right: '0',
+    zIndex: '3',
+    minWidth: '168px',
+    padding: '5px',
+    border: '1px solid var(--line)',
+    borderRadius: '8px',
+    background: 'var(--paper)',
+    boxShadow: '0 8px 24px rgba(10, 15, 22, 0.12), 0 2px 6px rgba(10, 15, 22, 0.06)'
+  },
+  '.cm-lp-table-menu-head': { padding: '4px 8px 5px', fontSize: '11px', color: 'var(--ink-4)' },
+  '.cm-lp-table-menu button': {
+    display: 'block',
+    width: '100%',
+    padding: '5px 8px',
+    border: '0',
+    borderRadius: '4px',
+    background: 'transparent',
+    color: 'var(--ink-2)',
+    fontSize: '12px',
     fontFamily: 'var(--font-sans)',
+    textAlign: 'left',
     cursor: 'pointer',
     whiteSpace: 'nowrap'
   },
-  '.cm-lp-table-bar button:hover': { borderColor: 'var(--ink)', color: 'var(--ink)' },
+  '.cm-lp-table-menu button:hover:not(:disabled)': {
+    background: 'var(--hover)',
+    color: 'var(--ink)'
+  },
+  '.cm-lp-table-menu button:disabled': { color: 'var(--ink-4)', cursor: 'default' },
+  '.cm-lp-table-menu-sep': { height: '1px', margin: '5px 4px', background: 'var(--line)' },
+  // 菜单的目标单元格：菜单会盖住表格一部分，圈出来才知道改的是哪一格
+  '.cm-lp-table .is-target': { boxShadow: 'inset 0 0 0 1.5px var(--ink-3)' },
   '.cm-lp-table table': { borderCollapse: 'collapse', width: '100%', fontSize: '13px' },
   '.cm-lp-table th, .cm-lp-table td': { border: '1px solid var(--line)', padding: '6px 10px' },
   '.cm-lp-table th': { background: 'var(--hover)', fontWeight: '600' },
+  // 单元格就地编辑：输入框盖在原内容上（不透明底色挡住渲染结果），表格结构和尺寸都不变
+  '.cm-lp-table td.is-editing, .cm-lp-table th.is-editing': { position: 'relative' },
+  '.cm-lp-table-cell-input': {
+    position: 'absolute',
+    top: '0',
+    left: '0',
+    width: '100%',
+    height: '100%',
+    boxSizing: 'border-box',
+    padding: '0 10px',
+    border: '0',
+    borderRadius: '2px',
+    outline: '1.5px solid var(--ink-3)',
+    outlineOffset: '-1.5px',
+    background: 'var(--paper)',
+    color: 'var(--ink)',
+    font: 'inherit',
+    zIndex: '3'
+  },
   '.cm-lp-link': {
     color: 'var(--ink)',
     textDecoration: 'underline',
@@ -172,6 +253,14 @@ const previewTheme = EditorView.theme({
     whiteSpace: 'pre-wrap'
   },
   '.cm-lp-inline-html': { margin: '0 1px' },
+  // 行内 <img> 不设宽度上限会按原始像素撑破编辑区；<a> 跟随正文链接的样式（MD-007）
+  '.cm-lp-inline-html img': { maxWidth: '100%', borderRadius: '8px', verticalAlign: 'middle' },
+  '.cm-lp-inline-html a': {
+    color: 'var(--ink)',
+    textDecorationColor: 'var(--ink-4)',
+    textUnderlineOffset: '3px',
+    cursor: 'pointer'
+  },
   // 标签胶囊 #tag
   '.cm-lp-tag': {
     display: 'inline-block',
@@ -313,6 +402,87 @@ class ImageWidget extends WidgetType {
   ignoreEvent(): boolean {
     return false
   }
+}
+
+/** 一行里找到的一个 Markdown 图片 `![alt](src)` */
+interface ImageMatch {
+  /** 在行文本里的起点 */
+  index: number
+  /** 整个 `![…](…)` 的长度 */
+  length: number
+  alt: string
+  /** 括号内的原始地址（可能带 title 或 `|宽度`） */
+  target: string
+}
+
+/**
+ * 扫描一行里的图片语法。
+ * 为什么不用正则：`a_(1).png` 这类地址（维基百科、图床、CSDN 常见）本身带括号，
+ * `/!\[([^\]]*)\]\(([^)\n]+)\)/` 会在第一个 `)` 处截断，实时预览拿到的 src 是残缺的，
+ * 结果就是破图 + 正文里残留 `.png)`（MD-020）。这里按 CommonMark 的括号平衡规则找真正的右括号。
+ */
+function findImages(text: string): ImageMatch[] {
+  const out: ImageMatch[] = []
+  let cursor = 0
+
+  while (cursor < text.length) {
+    const open = text.indexOf('![', cursor)
+    if (open === -1) break
+    const closeBracket = text.indexOf(']', open + 2)
+    if (closeBracket === -1) break
+    if (text[closeBracket + 1] !== '(') {
+      cursor = open + 2
+      continue
+    }
+
+    // 括号平衡：`(` 深度 +1，`)` 深度 -1，归零处就是地址结尾
+    let depth = 1
+    let end = -1
+    for (let i = closeBracket + 2; i < text.length; i++) {
+      const ch = text[i]
+      if (ch === '\\') {
+        i += 1
+        continue
+      }
+      if (ch === '(') {
+        depth += 1
+      } else if (ch === ')') {
+        depth -= 1
+        if (depth === 0) {
+          end = i
+          break
+        }
+      }
+    }
+    // 没闭合：不是图片，从 `![` 之后继续找下一个
+    if (end === -1) {
+      cursor = open + 2
+      continue
+    }
+
+    out.push({
+      index: open,
+      length: end + 1 - open,
+      alt: text.slice(open + 2, closeBracket),
+      target: text.slice(closeBracket + 2, end)
+    })
+    cursor = end + 1
+  }
+
+  return out
+}
+
+/**
+ * 把行内 `<img>` 的 src 换成 orbit-asset:// 地址（MD-007）。
+ * 与 Markdown 图片共用 orbitUrl：开发模式页面来自 http://localhost，
+ * 直接给 file:// 会被 Chromium 拒绝，走自定义协议才能稳定显示本地图片。
+ */
+function rewriteInlineImgSrc(tag: string, baseDir: string): string {
+  return tag.replace(
+    /(\bsrc\s*=\s*)(["'])(.*?)\2/i,
+    (_all: string, head: string, quote: string, src: string) =>
+      `${head}${quote}${orbitUrl(src, baseDir)}${quote}`
+  )
 }
 
 /** 代码围栏：整块渲染成灰底代码块，能高亮就高亮，右上角带复制 */
@@ -473,9 +643,12 @@ class HtmlBlockWidget extends WidgetType {
   }
 }
 
-/** 行内 HTML：列表项里的 `<span style="color:red">…</span>` 走这里 */
+/** 行内 HTML：列表项里的 `<span style="color:red">…</span>`、`<a>`、`<img>` 走这里 */
 class InlineHtmlWidget extends WidgetType {
-  constructor(readonly html: string) {
+  constructor(
+    readonly html: string,
+    readonly openHref: (href: string) => void
+  ) {
     super()
   }
 
@@ -487,6 +660,14 @@ class InlineHtmlWidget extends WidgetType {
     const span = document.createElement('span')
     span.className = 'cm-lp-inline-html'
     span.innerHTML = this.html
+    // <a> 在应用窗口里点一下会把整个界面导航走，必须拦下来交给组件处理。
+    // 用 mousedown + preventDefault，和表格单元格里的链接保持同一套做法（MD-007）
+    span.addEventListener('mousedown', (e) => {
+      const href = (e.target as HTMLElement | null)?.closest('a')?.getAttribute('href') ?? ''
+      if (!href) return
+      e.preventDefault()
+      this.openHref(href)
+    })
     return span
   }
 }
@@ -538,18 +719,43 @@ interface TableBlock {
   endLine: number
   /** 原始行（表头 + 分隔行 + 数据行）：增删行列都在这些字符串上做手术 */
   rows: string[]
-  /** 每行在文档里的起始偏移，用来把点击的单元格映射回源码位置 */
-  lineStarts: number[]
   html: string
 }
 
+/** 找 pos 之后第一个「未转义」的竖线，没有返回 -1 */
+function nextPipe(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    // `\|` 是单元格内容里的竖线（绝对值、位运算的常见写法），不是列分隔符
+    if (text[i] === '\\') {
+      i += 1
+      continue
+    }
+    if (text[i] === '|') return i
+  }
+  return -1
+}
+
+/**
+ * 按未转义的 `|` 切分一行表格。
+ * 转义序列 `\|` 原样留在单元格里：joinRows 写回时就不用再补一次转义，
+ * 「解析 → 写回 → 再解析」结果不变，避免增删行把列结构改坏（MD-002）。
+ */
 function splitRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
-    .map((cell) => cell.trim())
+  const text = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+  const cells: string[] = []
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') {
+      i += 1
+      continue
+    }
+    if (text[i] === '|') {
+      cells.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  cells.push(text.slice(start).trim())
+  return cells
 }
 
 /** 把单元格矩阵拼回 Markdown 表格 */
@@ -557,7 +763,7 @@ function joinRows(rows: string[][]): string {
   return rows.map((cells) => `| ${cells.join(' | ')} |`).join('\n')
 }
 
-function renderTable(rows: string[]): string {
+function renderTable(rows: string[], baseDir: string): string {
   const header = splitRow(rows[0])
   const delimiter = splitRow(rows[1])
   const aligns = delimiter.map((cell) => {
@@ -568,22 +774,23 @@ function renderTable(rows: string[]): string {
   const alignAttr = (i: number): string =>
     aligns[i] ? ` style="text-align:${aligns[i]}"` : ''
 
-  // 单元格按行内 Markdown 渲染：粗体、行内代码、公式、标签在表格里也能生效
+  // 单元格按行内 Markdown 渲染：粗体、行内代码、公式、标签在表格里也能生效。
+  // baseDir 必须传进去，否则单元格里的相对图片只能靠主进程按文件名回退，同名文件会选错（MD-016）
   const thead = `<thead><tr>${header
-    .map((cell, i) => `<th${alignAttr(i)}>${renderInline(cell)}</th>`)
+    .map((cell, i) => `<th${alignAttr(i)}>${renderInline(cell, baseDir)}</th>`)
     .join('')}</tr></thead>`
 
   const body = rows.slice(2).map((row) => {
     const cells = splitRow(row)
     return `<tr>${cells
-      .map((cell, i) => `<td${alignAttr(i)}>${renderInline(cell)}</td>`)
+      .map((cell, i) => `<td${alignAttr(i)}>${renderInline(cell, baseDir)}</td>`)
       .join('')}</tr>`
   })
   return `<table>${thead}${body.length ? `<tbody>${body.join('')}</tbody>` : ''}</table>`
 }
 
 /** 找出可整体渲染的表格块（首行 |...|，第二行是 --- 分隔行） */
-function findTableBlocks(doc: Text): TableBlock[] {
+function findTableBlocks(doc: Text, baseDir: string): TableBlock[] {
   const blocks: TableBlock[] = []
   for (let n = 1; n <= doc.lines; n++) {
     const line = doc.line(n)
@@ -601,17 +808,13 @@ function findTableBlocks(doc: Text): TableBlock[] {
       end = m
     }
 
-    const lineStarts: number[] = []
-    for (let m = n; m <= end; m++) lineStarts.push(doc.line(m).from)
-
     blocks.push({
       from: line.from,
       to: doc.line(end).to,
       startLine: n,
       endLine: end,
       rows,
-      lineStarts,
-      html: renderTable(rows)
+      html: renderTable(rows, baseDir)
     })
     n = end
   }
@@ -629,12 +832,13 @@ function cellRange(
   col: number
 ): { from: number; to: number } | null {
   const segments: { from: number; to: number }[] = []
-  let cursor = lineText.indexOf('|')
+  // 同样只认未转义的竖线，否则含 `\|` 的行点单元格会把光标落到错位的位置（MD-002）
+  let cursor = nextPipe(lineText, 0)
   if (cursor === -1) return null
 
   cursor += 1
   while (cursor <= lineText.length) {
-    const next = lineText.indexOf('|', cursor)
+    const next = nextPipe(lineText, cursor)
     const end = next === -1 ? lineText.length : next
     let a = cursor
     let b = end
@@ -647,11 +851,268 @@ function cellRange(
   return segments[col] ?? null
 }
 
+/** 表格可执行的操作：一律「改矩阵 → 整块写回」，保证写回去的 Markdown 结构始终合法 */
+type TableAction =
+  | 'addRow'
+  | 'addCol'
+  | 'removeRow'
+  | 'removeCol'
+  | 'rowAbove'
+  | 'rowBelow'
+  | 'colLeft'
+  | 'colRight'
+  | 'moveRowUp'
+  | 'moveRowDown'
+  | 'moveColLeft'
+  | 'moveColRight'
+  | 'editSource'
+
+/** 菜单项：[文案, 操作, 当前目标是否允许] */
+type TableMenuItem = [label: string, action: TableAction, enabled: boolean]
+
 /**
- * 表格块：整块渲染成真表格，但保留"在表格上直接改"的能力。
- * - 点某个单元格：光标精确落到该单元格源码，直接打字即可改；
- * - 悬停右上角工具条：末尾加行 / 加列、删末行 / 删末列；
- * 拖拽重排行列暂不做（需要一套拖拽命中模型，收益不如上面几个动作大）。
+ * 按目标单元格算出菜单内容（分四组：插入 / 删除 / 移动 / 出口）。
+ * 参数 row：目标在源码里的行号（0 表头、1 分隔行、2 起才是数据行）；
+ * 参数 col：目标列号；rowCount / colCount：当前行列数，用来判断能不能删、能不能移。
+ */
+function tableMenuGroups(
+  row: number,
+  col: number,
+  rowCount: number,
+  colCount: number
+): TableMenuItem[][] {
+  return [
+    [
+      ['上方插入行', 'rowAbove', row >= 2],
+      ['下方插入行', 'rowBelow', true],
+      ['左侧插入列', 'colLeft', true],
+      ['右侧插入列', 'colRight', true]
+    ],
+    [
+      ['删除本行', 'removeRow', row >= 2 && rowCount > 2],
+      ['删除本列', 'removeCol', colCount > 1]
+    ],
+    [
+      ['上移本行', 'moveRowUp', row >= 3],
+      ['下移本行', 'moveRowDown', row >= 2 && row < rowCount - 1],
+      ['左移本列', 'moveColLeft', col > 0],
+      ['右移本列', 'moveColRight', col < colCount - 1]
+    ],
+    // 需要手写对齐、合并这类 Markdown 细节时的出口：退回源码视图
+    [['编辑源码', 'editSource', true]]
+  ]
+}
+
+/** 表格块内第 row 行（源码行号）对应的文档行 */
+function tableLineAt(view: EditorView, tableFrom: number, row: number) {
+  const doc = view.state.doc
+  return doc.line(doc.lineAt(tableFrom).number + row)
+}
+
+/** 读出单元格的源码文本：编辑框里要显示 Markdown 原文，不能是渲染结果 */
+function cellSourceText(view: EditorView, tableFrom: number, row: number, col: number): string {
+  const line = tableLineAt(view, tableFrom, row)
+  const range = cellRange(line.text, line.from, col)
+  return range ? line.text.slice(range.from - line.from, range.to - line.from) : ''
+}
+
+/** 读出表格块的全部源码行（表头 + 分隔行 + 数据行），只读文档，组件重建后依然可用 */
+function tableRowsAt(view: EditorView, tableFrom: number): string[] {
+  const doc = view.state.doc
+  const first = doc.lineAt(tableFrom)
+  const rows = [first.text]
+  for (let n = first.number + 1; n <= doc.lines; n++) {
+    const text = doc.line(n).text
+    if (!/^\s*\|.*\|\s*$/.test(text)) break
+    rows.push(text)
+  }
+  return rows
+}
+
+/**
+ * Tab / Shift+Tab 要跳去的相邻单元格。
+ * 参数 step：1 下一格、-1 上一格。
+ * 分隔行（源码第 1 行）没有对应的 DOM 单元格，直接跳过，否则会跳到一个看不见的格子上。
+ */
+function neighborCell(
+  view: EditorView,
+  tableFrom: number,
+  row: number,
+  col: number,
+  step: number
+): { row: number; col: number } | null {
+  const flat: { row: number; col: number }[] = []
+  tableRowsAt(view, tableFrom).forEach((text, index) => {
+    if (index === 1) return
+    for (let c = 0; c < splitRow(text).length; c++) flat.push({ row: index, col: c })
+  })
+  const current = flat.findIndex((item) => item.row === row && item.col === col)
+  if (current === -1) return null
+  return flat[current + step] ?? null
+}
+
+/**
+ * 正下方的单元格（回车用）：同一列、下一行，下面没有行了返回 null。
+ * 下一行格子不够（不齐整的表格）也返回 null，宁可不跳，也不要落到错的格子上。
+ */
+function cellBelow(
+  view: EditorView,
+  tableFrom: number,
+  row: number,
+  col: number
+): { row: number; col: number } | null {
+  const rows = tableRowsAt(view, tableFrom)
+  // 表头（第 0 行）下面是分隔行，没有对应的 DOM 单元格，直接跳到第一条数据行
+  const next = rows[row === 0 ? 2 : row + 1]
+  if (!next) return null
+  return col < splitRow(next).length ? { row: row === 0 ? 2 : row + 1, col } : null
+}
+
+/**
+ * 单元格内容写回源码前的规范化。
+ * 换行会把一行拆成两行、直接破坏表格结构，压成空格；
+ * 裸 `|` 会被当成列分隔符，补成 `\|`（已经是 `\|` 的保持原样，避免重复转义）。
+ */
+function normalizeCellText(value: string): string {
+  const text = value.replace(/\r?\n/g, ' ')
+  let out = ''
+  for (const ch of text) {
+    if (ch === '|' && !out.endsWith('\\')) out += '\\'
+    out += ch
+  }
+  return out.trim()
+}
+
+/** 当前打开的单元格编辑框：同一时刻只会有一个，所以放模块级而不是每个组件一份 */
+let cellEditor: { input: HTMLInputElement; cell: HTMLElement } | null = null
+
+function closeCellEditor(): void {
+  if (!cellEditor) return
+  const { input, cell } = cellEditor
+  // 先清状态再移除：移除输入框可能触发 blur，不清就会重复提交一次
+  cellEditor = null
+  input.remove()
+  cell.classList.remove('is-editing')
+}
+
+/**
+ * 在单元格上打开就地编辑框，表格保持渲染态。
+ * 参数 view：编辑器视图；tableFrom：表格块起点；cell：被点的单元格 DOM；
+ * 参数 row：源码行号（0 表头、1 分隔行、2 起数据行）；col：列号。
+ * 编辑期间不碰文档：每敲一个字就 dispatch 会让组件整体重建、把焦点弄丢，
+ * 所以内容只在提交（Enter / Tab / 失焦）时一次写回。
+ */
+function openCellEditor(
+  view: EditorView,
+  tableFrom: number,
+  cell: HTMLElement,
+  row: number,
+  col: number
+): void {
+  if (cellEditor?.cell === cell) return
+  closeCellEditor()
+
+  const input = document.createElement('input')
+  input.type = 'text'
+  input.className = 'cm-lp-table-cell-input'
+  input.spellcheck = false
+  input.value = cellSourceText(view, tableFrom, row, col)
+  input.dataset.row = String(row)
+  input.dataset.col = String(col)
+
+  cell.classList.add('is-editing')
+  cell.append(input)
+  cellEditor = { input, cell }
+  input.focus()
+  // 光标落在末尾：mousedown 已经被挡掉，拿不到点击位置，放末尾最可预期
+  input.setSelectionRange(input.value.length, input.value.length)
+
+  input.addEventListener('keydown', (e) => {
+    // 输入法正在组字时 Enter / Escape 属于候选词操作，不能当成提交或取消
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      closeCellEditor()
+      // 焦点交回编辑器：否则输入框被移除后焦点落到 body，键盘就没地方去了
+      view.focus()
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      // 回车往下走一格（表格里的惯例）；已经在最后一行就结束编辑，把焦点还给编辑器
+      const below = cellBelow(view, tableFrom, row, col)
+      commitCellEdit(view, tableFrom, below)
+      if (!below) view.focus()
+      return
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      commitCellEdit(view, tableFrom, neighborCell(view, tableFrom, row, col, e.shiftKey ? -1 : 1))
+      return
+    }
+    // 其余按键别再冒泡：编辑器的 keymap 会抢 Enter、/、Ctrl+B 这类输入
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation()
+  })
+
+  input.addEventListener('blur', () => {
+    // 输入框被移除时也会走 blur，用状态判断挡掉二次提交
+    if (cellEditor?.input !== input) return
+    commitCellEdit(view, tableFrom, null)
+  })
+}
+
+/**
+ * 提交编辑框内容并写回源码。
+ * 参数 next：提交后要继续编辑的单元格（Tab / 点了另一格），null 表示到此为止。
+ * 提交会让组件重建，所以「继续编辑」只能等下一帧在新 DOM 里重新打开。
+ */
+function commitCellEdit(
+  view: EditorView,
+  tableFrom: number,
+  next: { row: number; col: number } | null
+): void {
+  if (!cellEditor) return
+  const { input } = cellEditor
+  // 编辑期间文档被别处改过（组件已重建），这一格的位置不再可靠，宁可丢弃也不能写错位置
+  if (!input.isConnected) {
+    closeCellEditor()
+    return
+  }
+
+  const row = Number(input.dataset.row)
+  const col = Number(input.dataset.col)
+  const value = normalizeCellText(input.value)
+  const before = cellSourceText(view, tableFrom, row, col)
+  closeCellEditor()
+
+  if (value !== before) {
+    const line = tableLineAt(view, tableFrom, row)
+    const range = cellRange(line.text, line.from, col)
+    // 只改单元格文字，表格起点的位置不变，所以 next 还能用同一个 tableFrom 定位
+    if (range) view.dispatch({ changes: { from: range.from, to: range.to, insert: value } })
+  }
+
+  if (next) focusCell(view, tableFrom, next.row, next.col)
+}
+
+/** 等新 DOM 挂上后再打开目标格子：dispatch 之后组件是重建的，旧引用已经失效 */
+function focusCell(view: EditorView, tableFrom: number, row: number, col: number): void {
+  requestAnimationFrame(() => {
+    const cell = view.dom.querySelector<HTMLElement>(
+      `.cm-lp-table[data-from="${tableFrom}"] [data-cell="${row}:${col}"]`
+    )
+    if (cell) openCellEditor(view, tableFrom, cell, row, col)
+  })
+}
+
+/**
+ * 表格块：整块渲染成真表格，点格子就地编辑，表格始终保持渲染态。
+ * - 点某个单元格：格子上盖一层输入框直接改，Enter / 失焦提交，Tab 跳下一格；
+ * - 悬停右侧 / 底部「+」：末尾加一列 / 加一行；
+ * - 悬停右上「⋯」：插入、删除、上下左右移动行列，以及「编辑源码」出口。
+ * 控件全部放在表格外侧的槽位里，横向滚动只作用于表格本体，不会被裁切。
+ * 拖拽重排行列仍不做（需要一套拖拽命中模型，菜单里的移动已经覆盖需求）。
  */
 class TableWidget extends WidgetType {
   constructor(
@@ -659,7 +1120,6 @@ class TableWidget extends WidgetType {
     readonly from: number,
     readonly to: number,
     readonly rows: string[],
-    readonly lineStarts: number[],
     readonly openHref: (href: string) => void
   ) {
     super()
@@ -669,20 +1129,95 @@ class TableWidget extends WidgetType {
     return other.html === this.html && other.from === this.from && other.to === this.to
   }
 
-  /** 增删行列：把表格当成单元格矩阵改完，再整块写回文档 */
-  private applyAction(view: EditorView, action: 'addRow' | 'addCol' | 'removeRow' | 'removeCol'): void {
-    const grid = this.rows.map((row) => splitRow(row))
-    const columns = grid[0]?.length ?? 0
+  /**
+   * 增删 / 移动行列：把表格当成单元格矩阵改完，再整块写回文档。
+   * 参数 row / col：目标单元格（源码行号与列号），只有按位置操作的动作才用得到。
+   * 表头是第 0 行、分隔行是第 1 行、数据行从第 2 行开始，所有行操作都在这个前提下夹紧。
+   * 越界的动作直接 return，避免 dispatch 一次什么都没改的变更（会白白占一格撤销）。
+   */
+  private applyAction(view: EditorView, action: TableAction, row = 0, col = 0): void {
+    // 「编辑源码」是出口：先把正在编辑的内容落盘，再把光标放进表格源码，组件随之退回源码
+    if (action === 'editSource') {
+      commitCellEdit(view, this.from, null)
+      view.dispatch({ selection: { anchor: this.from } })
+      view.focus()
+      return
+    }
 
-    if (action === 'addRow') {
-      grid.push(new Array(columns).fill(''))
-    } else if (action === 'addCol') {
-      grid.forEach((cells) => cells.push(''))
-    } else if (action === 'removeRow') {
-      // 至少保留表头 + 分隔行
-      if (grid.length > 2) grid.pop()
-    } else if (columns > 1) {
-      grid.forEach((cells) => cells.pop())
+    const grid = this.rows.map((line) => splitRow(line))
+    // 正在编辑的单元格先并进矩阵：一次 dispatch 同时完成「改内容 + 改结构」，
+    // 既不会丢掉刚敲的字，也不用分两次 dispatch 让 this.rows 变成旧值
+    this.flushCellEditor(grid)
+    const columns = grid[0]?.length ?? 0
+    const lastRow = grid.length - 1
+    /** 新数据行：列数与表头对齐，全部留空 */
+    const blankRow = (): string[] => new Array(columns).fill('')
+
+    switch (action) {
+      case 'addRow':
+        grid.push(blankRow())
+        break
+      case 'addCol':
+        // 分隔行（第 1 行）必须写合法对齐标记：一视同仁 push('') 会得到 `|  |`，
+        // markdown-it 不认这种行，整张表在分屏与导出里退化成带竖线的纯文本（MD-001）。
+        grid.forEach((cells, rowIndex) => cells.push(rowIndex === 1 ? '---' : ''))
+        break
+      case 'removeRow':
+        // 至少保留表头 + 分隔行；目标落在表头/分隔行上不删（菜单里也已置灰）
+        if (grid.length <= 2 || row < 2) return
+        grid.splice(row, 1)
+        break
+      case 'removeCol':
+        if (columns <= 1 || col < 0 || col >= columns) return
+        grid.forEach((cells) => cells.splice(col, 1))
+        break
+      case 'rowAbove':
+        // 表头之上不能再插行（会破坏表格结构）
+        if (row < 2) return
+        grid.splice(row, 0, blankRow())
+        break
+      case 'rowBelow':
+        // 目标在表头或分隔行时，「下方」同样是第一条数据行
+        grid.splice(Math.min(Math.max(row, 1) + 1, grid.length), 0, blankRow())
+        break
+      case 'colLeft':
+        grid.forEach((cells, i) => cells.splice(col, 0, i === 1 ? '---' : ''))
+        break
+      case 'colRight':
+        grid.forEach((cells, i) => cells.splice(col + 1, 0, i === 1 ? '---' : ''))
+        break
+      case 'moveRowUp': {
+        if (row < 3) return
+        const moved = grid[row - 1]
+        grid[row - 1] = grid[row]
+        grid[row] = moved
+        break
+      }
+      case 'moveRowDown': {
+        if (row < 2 || row >= lastRow) return
+        const moved = grid[row + 1]
+        grid[row + 1] = grid[row]
+        grid[row] = moved
+        break
+      }
+      case 'moveColLeft': {
+        if (col <= 0) return
+        for (const cells of grid) {
+          const moved = cells[col - 1]
+          cells[col - 1] = cells[col]
+          cells[col] = moved
+        }
+        break
+      }
+      case 'moveColRight': {
+        if (col >= columns - 1) return
+        for (const cells of grid) {
+          const moved = cells[col + 1]
+          cells[col + 1] = cells[col]
+          cells[col] = moved
+        }
+        break
+      }
     }
 
     view.dispatch({
@@ -691,35 +1226,150 @@ class TableWidget extends WidgetType {
     view.focus()
   }
 
+  /** 把正在编辑的单元格内容并进矩阵（结构操作前调用，避免丢掉用户刚输入的文字） */
+  private flushCellEditor(grid: string[][]): void {
+    if (!cellEditor) return
+    const row = Number(cellEditor.input.dataset.row)
+    const col = Number(cellEditor.input.dataset.col)
+    const cells = grid[row]
+    if (cells && col < cells.length) cells[col] = normalizeCellText(cellEditor.input.value)
+    closeCellEditor()
+  }
+
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'cm-lp-table'
-    wrap.innerHTML = this.html
+    // 提交后要在新 DOM 里按表格起点找回同一个表格（编辑单元格不会改动表格起点）
+    wrap.dataset.from = String(this.from)
 
-    // 悬停工具条
-    const bar = document.createElement('div')
-    bar.className = 'cm-lp-table-bar'
-    const actions: [string, 'addRow' | 'addCol' | 'removeRow' | 'removeCol'][] = [
-      ['+ 行', 'addRow'],
-      ['+ 列', 'addCol'],
-      ['- 行', 'removeRow'],
-      ['- 列', 'removeCol']
-    ]
-    for (const [label, action] of actions) {
+    // 表格本体单独一层滚动；控件挂在外层，横向滚动不会把控件一起裁掉
+    const scroll = document.createElement('div')
+    scroll.className = 'cm-lp-table-scroll'
+    scroll.innerHTML = this.html
+    wrap.append(scroll)
+
+    // 给每个格子打上行列标记：Tab 提交后组件会重建，只能靠这个标记找回同一格
+    const domRows = [...scroll.querySelectorAll('tr')]
+    domRows.forEach((row, index) => {
+      // DOM 第 0 行是表头、第 1 行起是 tbody；源码里第 1 行是分隔行，所以整体后移一位
+      const sourceRow = index === 0 ? 0 : index + 1
+      ;[...row.children].forEach((cell, col) => {
+        ;(cell as HTMLElement).dataset.cell = `${sourceRow}:${col}`
+      })
+    })
+
+    const rowCount = this.rows.length
+    const colCount = splitRow(this.rows[0] ?? '').length
+
+    // 菜单的目标单元格：渲染态的表格里没有光标（点一下就会退回源码），
+    // 只能靠悬停记录；鼠标移向按钮时不清空，目标停在上一个格子上
+    let targetRow = 0
+    let targetCol = 0
+    let targetCell: HTMLElement | null = null
+
+    /** 控件按钮统一初始化：都要挡掉 mousedown，否则编辑器先抢焦点、组件会被重建 */
+    const makeButton = (className: string, label: string, title: string): HTMLButtonElement => {
       const button = document.createElement('button')
       button.type = 'button'
+      button.className = className
       button.textContent = label
-      button.title = label
+      button.title = title
       button.addEventListener('mousedown', (e) => e.preventDefault())
-      button.addEventListener('click', () => this.applyAction(view, action))
-      bar.append(button)
+      return button
     }
-    wrap.append(bar)
+
+    const addCol = makeButton('cm-lp-table-add cm-lp-table-add-col', '+', '在右侧新增列')
+    addCol.addEventListener('click', () => this.applyAction(view, 'addCol'))
+
+    const addRow = makeButton('cm-lp-table-add cm-lp-table-add-row', '+', '在下方新增行')
+    addRow.addEventListener('click', () => this.applyAction(view, 'addRow'))
+
+    const more = makeButton('cm-lp-table-more', '⋯', '表格操作')
+
+    const menu = document.createElement('div')
+    menu.className = 'cm-lp-table-menu'
+    menu.hidden = true
+
+    /** 菜单标题里的目标名：取目标格文字，让人确认改的是哪一行 */
+    const targetLabel = (): string => {
+      if (targetRow === 0) return '表头'
+      const cells = splitRow(this.rows[targetRow] ?? '')
+      const text = String(cells[targetCol] ?? cells[0] ?? '')
+        .replace(/[*_`~|]/g, '')
+        .trim()
+      if (!text) return `第 ${targetRow} 行`
+      return text.length > 8 ? `${text.slice(0, 8)}…` : text
+    }
+
+    const closeMenu = (): void => {
+      menu.hidden = true
+      wrap.classList.remove('is-open')
+      targetCell?.classList.remove('is-target')
+    }
+
+    const openMenu = (): void => {
+      menu.textContent = ''
+
+      const head = document.createElement('div')
+      head.className = 'cm-lp-table-menu-head'
+      head.textContent = `表格操作 · ${targetLabel()}`
+      menu.append(head)
+
+      tableMenuGroups(targetRow, targetCol, rowCount, colCount).forEach((items, index) => {
+        if (index > 0) {
+          const sep = document.createElement('div')
+          sep.className = 'cm-lp-table-menu-sep'
+          menu.append(sep)
+        }
+        for (const [label, action, enabled] of items) {
+          const item = makeButton('', label, label)
+          item.disabled = !enabled
+          item.addEventListener('click', () => {
+            // 先收起菜单：改完文档组件会重建，菜单留着也没意义
+            closeMenu()
+            this.applyAction(view, action, targetRow, targetCol)
+          })
+          menu.append(item)
+        }
+      })
+
+      // 菜单会盖住表格一部分，把目标格圈出来，改的是哪一格一目了然
+      targetCell?.classList.add('is-target')
+      menu.hidden = false
+      wrap.classList.add('is-open')
+    }
+
+    more.addEventListener('click', () => (menu.hidden ? openMenu() : closeMenu()))
+
+    wrap.append(more, addCol, addRow, menu)
+
+    // 记录悬停目标：只更新不清空，鼠标移向按钮时目标保持不变
+    wrap.addEventListener('mousemove', (e) => {
+      // 菜单打开时冻结目标：菜单项已按打开瞬间的格子生成，不能让悬停再改它
+      if (!menu.hidden) return
+      const cell = (e.target as HTMLElement | null)?.closest('td, th')
+      if (!cell || cell === targetCell) return
+      const row = cell.closest('tr')
+      const table = row?.closest('table')
+      if (!row || !table) return
+      const domIndex = [...table.querySelectorAll('tr')].indexOf(row)
+      // DOM 第 0 行是表头、第 1 行起是 tbody；源码里第 1 行是分隔行，所以整体后移一位
+      targetRow = domIndex === 0 ? 0 : domIndex + 1
+      targetCol = [...row.children].indexOf(cell)
+      targetCell = cell as HTMLElement
+    })
 
     wrap.addEventListener('mousedown', (e) => {
       const target = e.target as HTMLElement | null
 
-      // 单元格里的链接优先：点链接就跳，不把光标塞回表格源码
+      // 控件自己的 mousedown 已经 preventDefault，这里直接放过；
+      // 否则会落到最后「点空白处」的分支，把刚打开的菜单和光标位置一起打乱
+      if (target?.closest('.cm-lp-table-more, .cm-lp-table-add, .cm-lp-table-menu')) return
+
+      // 点在自己的编辑框上：交给浏览器放光标，不能 preventDefault，否则点不到想改的位置
+      if (target?.closest('.cm-lp-table-cell-input')) return
+
+      // 单元格里的链接优先：点链接就跳，不进入编辑
       const link = target?.closest('a')
       const href = link?.getAttribute('href') ?? ''
       if (href) {
@@ -728,34 +1378,42 @@ class TableWidget extends WidgetType {
         return
       }
 
-      // 点在单元格上：把光标精确放到那个单元格的源码里
+      // 点在单元格上：就地编辑这一格。
+      // 以前是把光标 dispatch 进表格源码，但块组件一旦被选区碰到就不渲染，表格会立刻退回源码，
+      // 所以这里绝不能动选区——只盖一层输入框，表格保持渲染态。
       const cell = target?.closest('td, th')
       const row = cell?.closest('tr')
       const table = row?.closest('table')
       if (cell && row && table) {
         e.preventDefault()
-        const domRows = [...table.querySelectorAll('tr')]
+        // DOM 第 0 行是表头、第 1 行起是 tbody；源码里第 1 行是分隔行，所以整体后移一位
         const domIndex = domRows.indexOf(row)
-        // DOM 里第 0 行是表头，第 1 行起是 tbody；源码里第 0 行表头、第 1 行分隔行
         const lineIndex = domIndex === 0 ? 0 : domIndex + 1
-        const text = view.state.doc.lineAt(this.lineStarts[lineIndex]).text
-        const range = cellRange(text, this.lineStarts[lineIndex], [...row.children].indexOf(cell))
-        view.dispatch({ selection: { anchor: range ? range.from : this.from } })
-        view.focus()
+        const col = [...row.children].indexOf(cell)
+        // 正在编辑另一格：先提交当前内容，再接力打开这一格（提交会让组件重建）
+        if (cellEditor && cellEditor.cell !== cell) {
+          commitCellEdit(view, this.from, { row: lineIndex, col })
+        } else {
+          openCellEditor(view, this.from, cell as HTMLElement, lineIndex, col)
+        }
         return
       }
 
-      // 点在表格空白处：回到表格开头
+      // 点在表格的空白处（内边距、行与行之间）：只收起编辑框，别把整块退回源码
       e.preventDefault()
-      view.dispatch({ selection: { anchor: this.from } })
-      view.focus()
+      if (cellEditor) commitCellEdit(view, this.from, null)
     })
 
     return wrap
   }
 
-  ignoreEvent(): boolean {
-    return false
+  /**
+   * 编辑框里的键盘 / 输入事件交给浏览器处理。
+   * 编辑器默认会接管 Enter、input 这类事件，不放手的话输入框里敲字会被吞掉。
+   */
+  ignoreEvent(event: Event): boolean {
+    const target = event.target
+    return target instanceof HTMLElement && !!target.closest('.cm-lp-table-cell-input')
   }
 }
 
@@ -1047,17 +1705,10 @@ function buildBlockDecorations(state: EditorState, opts: LivePreviewOptions): De
     return true
   }
 
-  for (const block of findTableBlocks(state.doc)) {
+  for (const block of findTableBlocks(state.doc, dirOf(opts.noteRel))) {
     add(
       block,
-      new TableWidget(
-        block.html,
-        block.from,
-        block.to,
-        block.rows,
-        block.lineStarts,
-        opts.onOpenHref
-      )
+      new TableWidget(block.html, block.from, block.to, block.rows, opts.onOpenHref)
     )
   }
   for (const block of findPdfBlocks(state.doc)) {
@@ -1173,7 +1824,7 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
     if (touches(block.from, block.to)) return
     for (let n = block.startLine; n <= block.endLine; n++) replacedLines.add(n)
   }
-  for (const block of findTableBlocks(doc)) markLines(block)
+  for (const block of findTableBlocks(doc, dirOf(opts.noteRel))) markLines(block)
   for (const block of findPdfBlocks(doc)) markLines(block)
   for (const block of findRichBlocks(state)) markLines(block)
   for (const block of findMathBlocks(doc)) markLines(block)
@@ -1181,65 +1832,12 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
   // 4) 复选框、图片、双链、高亮、闪卡：按行扫，规则简单且可预期
   const firstLine = doc.lineAt(from).number
   const lastLine = doc.lineAt(to).number
-  // 图片和链接使用括号平衡扫描（与 CommonMark 一致），避免带括号的 URL 被截断
+  // 图片地址可能带 title（`a.png "说明"`）、宽度（`a.png|300`）或括号（`a_(1).png`），
+  // 统一交给 findImages 做括号平衡扫描，正则会在第一个 `)` 处截断（MD-020）
   // 双链整段捕获：`[[笔记]]`、`[[笔记|别名]]`、`[[笔记#^块id]]` 都要带上完整目标
   const wikiRe = /(?<!!)\[\[([^\]\n]+)\]\]/g
   const highlightRe = /==([^=\n]+)==/g
-  // 普通链接正则：匹配到右括号为止（内部括号已由 markdown-it 处理，这里简化处理）
-  // 注意：live preview 不使用链接正则的匹配结果做逻辑判断，只做装饰，所以简化处理无妨
-  const linkRe = /(?<!!)\[([^\]\n]+)\]\(([^)]+)\)/g
-
-  /**
-   * 从文本中找出所有图片匹配，支持括号嵌套的 URL（如 `a_(1).png`）。
-   * 使用括号平衡扫描，而不是正则的 `[^)]+`。
-   */
-  function findImages(text: string, lineOffset: number, base: number): Range<Decoration>[] {
-    const ranges: Range<Decoration>[] = []
-    let i = 0
-    while (i < text.length) {
-      // 找到下一个 `!`
-      const start = text.indexOf('!', i)
-      if (start === -1) break
-      // 检查是否是图片语法 `![...](...)`
-      if (start + 1 >= text.length || text[start + 1] !== '[') {
-        i = start + 1
-        continue
-      }
-      // 找到 `](`
-      let closeBracket = text.indexOf(']', start + 2)
-      if (closeBracket === -1) break
-      let openParen = text.indexOf('(', closeBracket)
-      if (openParen === -1) break
-      // 括号平衡扫描找右括号
-      let depth = 1
-      let closeParen = openParen + 1
-      while (depth > 0 && closeParen < text.length) {
-        if (text[closeParen] === '(') depth++
-        else if (text[closeParen] === ')') depth--
-        closeParen++
-      }
-      if (depth > 0) break // 括号没闭合
-      const imgText = text.slice(start + 2, closeBracket)
-      const urlText = text.slice(openParen + 1, closeParen - 1)
-      // PDF 已经由整行的文件卡片接管，这里跳过免得渲染两次
-      if (/\.pdf$/i.test(urlText)) {
-        i = closeParen
-        continue
-      }
-      const imgFrom = lineOffset + base + start
-      const imgTo = lineOffset + base + closeParen
-      ranges.push(Decoration.replace({
-        widget: new ImageWidget(
-          orbitUrl(splitImageTarget(urlText).src, dirOf(opts.noteRel)),
-          imgText,
-          splitImageTarget(urlText).width,
-          opts.onZoomImage
-        )
-      }).range(imgFrom, imgTo))
-      i = closeParen
-    }
-    return ranges
-  }
+  const linkRe = /(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)/g
 
   // 记录当前是否处在某个 callout 内：连续以 `>` 开头的行共用同一个色块
   let calloutType: string | null = null
@@ -1344,20 +1942,18 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
       }
     }
 
-    imageRe.lastIndex = 0
-    let match: RegExpExecArray | null
-    while ((match = imageRe.exec(body)) !== null) {
-      const imgFrom = line.from + base + match.index
-      const imgTo = imgFrom + match[0].length
+    for (const image of findImages(body)) {
+      const imgFrom = line.from + base + image.index
+      const imgTo = imgFrom + image.length
       if (touches(imgFrom, imgTo)) continue
-      const target = splitImageTarget(match[2])
+      const target = splitImageTarget(image.target)
       // PDF 已经由整行的文件卡片接管，这里跳过免得渲染两次
       if (/\.pdf$/i.test(target.src)) continue
       decos.push(
         Decoration.replace({
           widget: new ImageWidget(
             orbitUrl(target.src, dirOf(opts.noteRel)),
-            match[1],
+            image.alt,
             target.width,
             opts.onZoomImage
           )
@@ -1366,6 +1962,7 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
     }
 
     // 双链：显示为链接样式，隐藏 [[ ]]；点击由编辑器组件接管
+    let match: RegExpExecArray | null
     wikiRe.lastIndex = 0
     while ((match = wikiRe.exec(body)) !== null) {
       const start = line.from + base + match.index
@@ -1445,17 +2042,23 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
 
     // 行内 HTML：列表项里的 <span style="color:red">…</span> 这类写法
     // 只处理「同一行内成对」的标签，跨行结构留给 HTMLBlock 整块渲染
+    // a / img 是 MD-007 补的：Typora 导出的笔记常见 <img src="attachments/x.png" width="300">
     const inlineHtmlRe =
-      /<(span|b|i|u|s|strong|em|mark|code|small|sup|sub|kbd|font|del|ins|q|cite|abbr)\b[^<>]*>[^<>]*<\/\1>|<br\s*\/?>/gi
+      /<(span|b|i|u|s|strong|em|mark|code|small|sup|sub|kbd|font|del|ins|q|cite|abbr|a)\b[^<>]*>[^<>]*<\/\1>|<img\b[^<>]*\/?>|<br\s*\/?>/gi
     inlineHtmlRe.lastIndex = 0
     while ((match = inlineHtmlRe.exec(body)) !== null) {
       const start = line.from + base + match.index
       const end = start + match[0].length
       if (touches(start, end)) continue
-      const html = sanitizeHtml(match[0])
+      const raw = /^<img\b/i.test(match[0])
+        ? rewriteInlineImgSrc(match[0], dirOf(opts.noteRel))
+        : match[0]
+      const html = sanitizeHtml(raw)
       // 净化后为空说明整段都是危险内容，保留原文更安全
       if (!html) continue
-      decos.push(Decoration.replace({ widget: new InlineHtmlWidget(html) }).range(start, end))
+      decos.push(
+        Decoration.replace({ widget: new InlineHtmlWidget(html, opts.onOpenHref) }).range(start, end)
+      )
     }
 
     // 行内公式 $…$（整行含 $$ 时交给块级公式，避免抢）

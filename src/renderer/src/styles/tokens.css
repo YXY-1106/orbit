@@ -347,9 +347,14 @@ textarea.o-input {
 
 /* ---------- highlight.js 主题覆盖 ----------
    github 主题自带一块白底和 1em 内边距，套进我们的灰底容器会变成"灰底包白底"的两层块。
-   代码块统一用容器底色，只保留 token 配色。 */
+   代码块统一用容器底色，只保留 token 配色。
+   注意选择器特异性：github.css 在 main.ts 里是后于本文件引入的，
+   只写 `pre code.hljs` 与它特异性相同，会被它的 `padding: 1em` 反过来盖掉
+   （实时预览的灰底因此多出一圈内边距，和分屏预览对不上）。所以这里必须更高特异性，
+   不能依赖引入顺序。 */
 code.hljs,
-pre code.hljs {
+pre code.hljs,
+.md-code code.hljs {
   background: transparent;
   padding: 0;
 }

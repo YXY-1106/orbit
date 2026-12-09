@@ -261,11 +261,12 @@ md.renderer.rules.fence = (tokens, idx) => {
 
 /**
  * 渲染一小段"行内" Markdown（表格单元格、图片 alt 这类场景用）。
- * 参数 text：单元格里的原始文字，可能带 **粗体**、`代码`、$公式$、#标签。
+ * 参数 text：单元格里的原始文字，可能带 **粗体**、`代码`、$公式$、#标签；
+ * 参数 baseDir：笔记所在目录，单元格里的相对图片路径要靠它解析（MD-016）。
  * 走同一套管线，保证表格里的文字样式和正文完全一致。
  */
-export function renderInline(text: string): string {
-  return sanitizeHtml(md.renderInline(String(text ?? '')))
+export function renderInline(text: string, baseDir = ''): string {
+  return sanitizeHtml(md.renderInline(String(text ?? ''), { baseDir }))
 }
 
 /**
