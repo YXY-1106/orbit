@@ -135,6 +135,10 @@ const pmProgress = computed(() =>
   Math.max(0, Math.min(100, (1 - pmLeft.value / pmTotal.value) * 100))
 )
 
+/** 近 7 天打卡：和番茄钟页共用同一份 weekDays 统计 */
+const pmWeek = computed(() => P.weekDays.value)
+const pmWeekTotal = computed(() => pmWeek.value.reduce((n, d) => n + d.count, 0))
+
 /** 快速开始：新建任务进清单，开始番茄钟进页面并立刻计时 */
 function quickTask(): void {
   emit('navigate', 'tasks')
@@ -224,7 +228,7 @@ function dirText(dir: string): string {
     <!-- 问候 -->
     <div class="greet">
       <h1>
-        {{ greeting }}，<span class="who" @click="emit('navigate', 'profile')">杨长老</span>
+        {{ greeting }}，<span class="who">杨长老</span>
       </h1>
       <div class="meta">
         {{ dateText }}<br />
@@ -264,15 +268,36 @@ function dirText(dir: string): string {
       :data-mode="pm.state.mode"
       @click="emit('navigate', 'pomodoro')"
     >
-      <div class="pm-dash-info">
-        <div class="pm-dash-phase">
-          {{ MODE_LABEL[pm.state.mode] }}{{ pm.state.running ? ' · 进行中' : '' }}
+      <div class="pm-dash-main">
+        <div class="pm-dash-info">
+          <div class="pm-dash-phase">
+            {{ MODE_LABEL[pm.state.mode] }}{{ pm.state.running ? ' · 进行中' : '' }}
+          </div>
+          <div class="pm-dash-task">{{ P.currentTask() }}</div>
+          <div class="pm-dash-bar"><i :style="{ width: `${pmProgress}%` }"></i></div>
         </div>
-        <div class="pm-dash-task">{{ P.currentTask() }}</div>
-        <div class="pm-dash-bar"><i :style="{ width: `${pmProgress}%` }"></i></div>
+        <div class="pm-dash-time">{{ pmTime }}</div>
+        <button class="btn" @click.stop="P.toggle()">{{ pm.state.running ? '暂停' : '开始' }}</button>
       </div>
-      <div class="pm-dash-time">{{ pmTime }}</div>
-      <button class="btn" @click.stop="P.toggle()">{{ pm.state.running ? '暂停' : '开始' }}</button>
+
+      <!-- 近 7 天打卡：进度条下面的一行，避免卡片右侧空着 -->
+      <div class="pm-dash-week">
+        <span class="wk-cap">近 7 天</span>
+        <div class="wk-days">
+          <div
+            v-for="d in pmWeek"
+            :key="d.key"
+            class="wk-day"
+            :class="{ today: d.today, on: d.count > 0 }"
+            :data-tip="`${d.key}：${d.count} 个番茄`"
+          >
+            <i class="wk-dot" />
+            <span class="wk-lb">{{ d.label }}</span>
+            <span v-if="d.count" class="wk-n">{{ d.count }}</span>
+          </div>
+        </div>
+        <span class="wk-sum">共 {{ pmWeekTotal }} 个</span>
+      </div>
     </div>
 
     <!-- 最近笔记 -->
@@ -396,15 +421,6 @@ function dirText(dir: string): string {
   letter-spacing: -0.022em;
   line-height: 1.2;
   color: var(--ink);
-}
-
-.greet h1 .who {
-  cursor: pointer;
-  transition: opacity 0.15s;
-}
-
-.greet h1 .who:hover {
-  opacity: 0.6;
 }
 
 .greet .meta {

@@ -1,8 +1,8 @@
 /* 从 ui.html 1:1 搬运的番茄钟模块样式（暖色主题） */
 /* ============================================================
-   番茄钟（暖色主题，仅本模块与工作台专注卡片）
+   番茄钟（暖色主题，仅本模块与小窗浮层；工作台的专注卡片走中性色）
    ============================================================ */
-#view-pomodoro,.pm-dash,.pm-float{
+#view-pomodoro,.pm-float{
   --pm-accent:#C45742;
   --pm-accent-deep:#A84332;
   --pm-accent-ink:#8F3528;
@@ -11,7 +11,8 @@
   --pm-accent-line:#E9C8BC;
   --pm-rest:#87998D;
 }
-.pm-wrap{padding:44px 56px 56px;max-width:1100px;}
+/* 宽度跟随主区域铺满，最大化时不再在右侧留白 */
+.pm-wrap{padding:44px 56px 56px;box-sizing:border-box;}
 .pm-head{
   display:flex;align-items:flex-end;justify-content:space-between;gap:24px;
   padding-bottom:24px;border-bottom:1px solid var(--pm-accent-line);
@@ -37,11 +38,11 @@
 .pm-root .sec-head .more{font-size:12px;color:var(--ink-3);cursor:pointer;transition:color .15s;}
 .pm-root .sec-head .more:hover{color:var(--ink);}
 
-.pm-layout{display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:18px;align-items:start;}
+.pm-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(320px,26vw,400px);gap:18px;align-items:start;}
 .pm-side{display:flex;flex-direction:column;gap:18px;}
 .pm-card{
   background:var(--paper);border:1px solid var(--line);
-  border-radius:var(--radius);padding:22px;
+  border-radius:var(--radius);padding:clamp(18px,1.5vw,24px);
 }
 .pm-card-title{
   display:flex;align-items:center;justify-content:space-between;gap:12px;
@@ -64,7 +65,7 @@
 }
 .pm-timer-card::before{
   content:"";position:absolute;top:88px;left:50%;transform:translateX(-50%);
-  width:360px;height:360px;border-radius:50%;pointer-events:none;
+  width:clamp(360px,26vw,460px);height:clamp(360px,26vw,460px);border-radius:50%;pointer-events:none;
   background:radial-gradient(circle,var(--pm-accent-tint) 0%,rgba(251,234,227,0) 68%);
 }
 .pm-timer-card > *{position:relative;}
@@ -73,7 +74,7 @@
 .pm-modes button.on{background:var(--pm-accent);color:#fff;}
 #view-pomodoro[data-mode="short"] .pm-modes button.on,
 #view-pomodoro[data-mode="long"] .pm-modes button.on{background:var(--pm-rest);}
-.pm-dial{position:relative;width:268px;height:268px;margin:0 auto 30px;}
+.pm-dial{position:relative;width:clamp(268px,20vw,340px);height:clamp(268px,20vw,340px);margin:0 auto 30px;}
 .pm-dial svg{width:100%;height:100%;transform:rotate(-90deg);}
 .pm-ring-bg{fill:none;stroke:var(--pm-accent-tint);stroke-width:8;}
 .pm-ring{
@@ -88,7 +89,7 @@
   display:flex;flex-direction:column;align-items:center;justify-content:center;
 }
 .pm-time{
-  font-family:var(--font-mono);font-size:56px;font-weight:500;
+  font-family:var(--font-mono);font-size:clamp(48px,4.4vw,64px);font-weight:500;
   letter-spacing:-.045em;line-height:1;color:var(--ink);
   font-variant-numeric:tabular-nums;
 }
@@ -202,36 +203,41 @@
 .pm-empty{padding:28px 0;text-align:center;font-size:12.5px;color:var(--ink-4);}
 
 /* 工作台里的番茄钟卡片 */
+/* 工作台「专注状态」卡片：和其他统计卡同一套中性色，不引入暖色 */
 .pm-dash{
-  display:flex;align-items:center;gap:20px;
-  background:linear-gradient(90deg,var(--pm-accent-soft),var(--paper) 55%);
-  border:1px solid var(--pm-accent-line);
+  display:flex;flex-direction:column;gap:14px;
+  background:var(--paper);
+  border:1px solid var(--line);
   border-radius:var(--radius);padding:18px 22px;
-  box-shadow:0 8px 24px -20px rgba(165,65,45,.3);
+  transition:border-color .18s;
 }
+.pm-dash:hover{border-color:var(--ink-4);}
+.pm-dash-main{display:flex;align-items:center;gap:20px;}
 .pm-dash-info{flex:1;min-width:0;}
-.pm-dash-phase{font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;color:var(--pm-accent-deep);text-transform:uppercase;}
-.pm-dash-task{font-size:14.5px;font-weight:500;margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.pm-dash-bar{height:4px;border-radius:4px;background:var(--pm-accent-tint);margin-top:12px;max-width:320px;overflow:hidden;}
-.pm-dash-bar i{display:block;height:100%;width:0;background:var(--pm-accent);}
-.pm-dash-time{font-family:var(--font-mono);font-size:32px;font-weight:500;letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:var(--pm-accent-deep);}
-.pm-dash .btn{height:38px;padding:0 22px;flex-shrink:0;background:var(--pm-accent);border-color:var(--pm-accent);color:#fff;}
-.pm-dash .btn:hover{background:var(--pm-accent-deep);border-color:var(--pm-accent-deep);color:#fff;}
-.pm-dash[data-mode="short"],.pm-dash[data-mode="long"]{
-  background:linear-gradient(90deg,#F2F5F2,var(--paper) 55%);border-color:#DCE5DD;
+.pm-dash-phase{font-family:var(--font-mono);font-size:10px;letter-spacing:.1em;color:var(--ink-3);text-transform:uppercase;}
+.pm-dash-task{font-size:14.5px;font-weight:500;margin-top:7px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.pm-dash-bar{height:4px;border-radius:4px;background:var(--line-soft);margin-top:12px;max-width:320px;overflow:hidden;}
+.pm-dash-bar i{display:block;height:100%;width:0;background:var(--ink);}
+.pm-dash-time{font-family:var(--font-mono);font-size:32px;font-weight:500;letter-spacing:-.03em;font-variant-numeric:tabular-nums;color:var(--ink);}
+.pm-dash .btn{height:38px;padding:0 22px;flex-shrink:0;background:var(--ink);border-color:var(--ink);color:var(--paper);}
+.pm-dash .btn:hover{opacity:.85;}
+
+/* 近 7 天打卡：进度条下面一行，今天描边，有记录的点实心并带浅底 */
+.pm-dash-week{display:flex;align-items:center;gap:16px;padding-top:13px;border-top:1px solid var(--line-soft);}
+.pm-dash-week .wk-cap{flex-shrink:0;font-family:var(--font-mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-4);}
+.pm-dash-week .wk-days{display:flex;gap:6px;}
+.pm-dash-week .wk-day{
+  display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;
+  border-radius:6px;font-size:11.5px;color:var(--ink-4);
+  transition:background .14s;
 }
-.pm-dash[data-mode="short"] .pm-dash-phase,
-.pm-dash[data-mode="long"] .pm-dash-phase,
-.pm-dash[data-mode="short"] .pm-dash-time,
-.pm-dash[data-mode="long"] .pm-dash-time{color:#5E7064;}
-.pm-dash[data-mode="short"] .pm-dash-bar,
-.pm-dash[data-mode="long"] .pm-dash-bar{background:#E4EAE5;}
-.pm-dash[data-mode="short"] .pm-dash-bar i,
-.pm-dash[data-mode="long"] .pm-dash-bar i{background:var(--pm-rest);}
-.pm-dash[data-mode="short"] .btn,
-.pm-dash[data-mode="long"] .btn{background:var(--pm-rest);border-color:var(--pm-rest);}
-.pm-dash[data-mode="short"] .btn:hover,
-.pm-dash[data-mode="long"] .btn:hover{background:#718575;border-color:#718575;}
+.pm-dash-week .wk-day.on{background:var(--line-soft);color:var(--ink-2);}
+.pm-dash-week .wk-day.today{box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-weight:600;}
+.pm-dash-week .wk-dot{width:6px;height:6px;border-radius:50%;background:var(--line);flex-shrink:0;}
+.pm-dash-week .wk-day.on .wk-dot{background:var(--ink);}
+.pm-dash-week .wk-n{font-family:var(--font-mono);font-size:10px;color:var(--ink-4);font-weight:400;}
+.pm-dash-week .wk-day.on .wk-n{color:var(--ink-3);}
+.pm-dash-week .wk-sum{margin-left:auto;flex-shrink:0;font-family:var(--font-mono);font-size:10px;color:var(--ink-4);}
 
 /* 番茄钟：额外控制、全屏、悬浮窗 */
 .pm-extra{display:flex;gap:10px;margin-top:10px;}
@@ -371,4 +377,12 @@
 .pm-float[data-mode="long"] .pm-float-bar i{background:var(--pm-rest);}
 .pm-float[data-mode="short"] .pm-float-btn:first-child,
 .pm-float[data-mode="long"] .pm-float-btn:first-child{background:var(--pm-rest);border-color:var(--pm-rest);}
+
+/* 窄窗口：与 ui.html 同断点，两栏改为单栏，表盘和字号不溢出 */
+@media (max-width:1180px){
+  .pm-wrap{padding:32px 28px 48px;}
+  .pm-layout{grid-template-columns:1fr;}
+  .pm-dial{width:min(268px,80vw);height:min(268px,80vw);}
+  .pm-time{font-size:clamp(44px,10vw,56px);}
+}
 

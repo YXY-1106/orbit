@@ -1289,7 +1289,7 @@ onUnmounted(() => {
                 <span class="go">›</span>
               </div>
             </div>
-            <div v-else class="empty inline">
+            <div v-else class="empty inline sd-empty">
               <h3>这个分组还是空的</h3>
               <p>分组只用来归类。目标可以先建好，目录稍后再关联。</p>
               <div class="ebtns">
@@ -2720,6 +2720,22 @@ onUnmounted(() => {
   border: 1px dashed var(--line);
   border-radius: var(--radius-sm);
   grid-column: 1 / -1;
+}
+
+/* 分组详情里的空状态：与详情其余内容同一套左对齐，不做整块居中 */
+.sd-empty {
+  align-items: flex-start;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.sd-empty h3,
+.sd-empty p {
+  text-align: left;
+}
+
+.sd-empty .ebtns {
+  justify-content: flex-start;
 }
 
 .empty .mk {

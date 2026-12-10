@@ -221,36 +221,47 @@ function cardClass(date: string): string {
       <button class="o-btn" style="margin-top: 12px" @click="emit('open-workspace')">打开工作区</button>
     </div>
 
-    <div v-else-if="list.length" class="cd-grid">
-      <div
-        v-for="cd in list"
-        :key="cd.id"
-        class="cd-card"
-        :class="cardClass(countdownDate(cd))"
-        @click="openEdit(cd.id)"
-      >
-        <div class="cd-card-top" :data-tip="cd.goalId ? countdownSource(cd) : null">
-          <span class="cd-title">{{ cd.title }}</span>
-          <button
-            class="cd-del"
-            data-tip="删除"
-            aria-label="删除"
-            @click.stop="askDeleteCountdown(cd)"
+        <div v-else-if="list.length" class="cd-grid">
+          <div
+            v-for="cd in list"
+            :key="cd.id"
+            class="cd-card"
+            :class="cardClass(countdownDate(cd))"
+            @click="openEdit(cd.id)"
           >
-            ×
+            <div class="cd-card-top" :data-tip="cd.goalId ? countdownSource(cd) : null">
+              <span class="cd-title">{{ cd.title }}</span>
+              <button
+                class="cd-del"
+                data-tip="删除"
+                aria-label="删除"
+                @click.stop="askDeleteCountdown(cd)"
+              >
+                ×
+              </button>
+            </div>
+            <div class="cd-num">
+              <span v-if="numOf(countdownDate(cd)).pre" class="u">{{ numOf(countdownDate(cd)).pre }}</span>
+              <span class="n">{{ numOf(countdownDate(cd)).n }}</span>
+              <span class="u">{{ numOf(countdownDate(cd)).u }}</span>
+            </div>
+            <div class="cd-date">{{ countdownDate(cd) }}</div>
+            <div v-if="cd.note" class="cd-memo" :data-note="cd.note">
+              {{ cd.note }}
+            </div>
+          </div>
+
+          <!-- 最后一张卡片后面的空位：平时透明，悬停时露出虚线新建入口 -->
+          <button
+            type="button"
+            class="cd-add-card"
+            aria-label="新建倒数日"
+            @click="openNew"
+          >
+            <span class="cd-add-icon">+</span>
+            <span class="cd-add-label">新建倒数日</span>
           </button>
         </div>
-        <div class="cd-num">
-          <span v-if="numOf(countdownDate(cd)).pre" class="u">{{ numOf(countdownDate(cd)).pre }}</span>
-          <span class="n">{{ numOf(countdownDate(cd)).n }}</span>
-          <span class="u">{{ numOf(countdownDate(cd)).u }}</span>
-        </div>
-        <div class="cd-date">{{ countdownDate(cd) }}</div>
-        <div v-if="cd.note" class="cd-memo" :data-note="cd.note">
-          {{ cd.note }}
-        </div>
-      </div>
-    </div>
 
     <div v-else-if="workspace.root" class="cd-empty">
       还没有倒数日。<br />
@@ -336,9 +347,10 @@ function cardClass(date: string): string {
 </template>
 
 <style scoped>
+/* 宽度跟随主区域铺满，最大化时不再在右侧留白 */
 .cd-view {
   padding: 36px 44px 60px;
-  max-width: 1080px;
+  box-sizing: border-box;
   height: 100%;
   overflow: auto;
 }
@@ -378,7 +390,7 @@ function cardClass(date: string): string {
 
 .cd-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(clamp(208px, 16vw, 260px), 1fr));
   gap: 12px;
 }
 
@@ -396,6 +408,51 @@ function cardClass(date: string): string {
 
 .cd-card:hover {
   border-color: var(--ink-4);
+}
+
+/* 最后一张卡片后的空位：平时完全透明，鼠标移上去才显示虚线新建入口 */
+.cd-add-card {
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 15px 17px 14px;
+  border: 1px dashed transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s, border-color 0.14s, background 0.14s, color 0.14s;
+}
+
+.cd-add-card:hover,
+.cd-add-card:focus-visible {
+  opacity: 1;
+  border-color: var(--ink-4);
+  background: var(--hover);
+  color: var(--ink);
+  outline: none;
+}
+
+.cd-add-icon {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 300;
+  line-height: 1;
+}
+
+.cd-add-label {
+  font-size: 12px;
 }
 
 .cd-card-top {
@@ -539,5 +596,11 @@ function cardClass(date: string): string {
   border-radius: 6px;
   padding: 8px 10px;
   line-height: 1.6;
+}
+
+@media (max-width: 1180px) {
+  .cd-view {
+    padding: 28px 28px 48px;
+  }
 }
 </style>

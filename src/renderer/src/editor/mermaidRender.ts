@@ -10,20 +10,64 @@ type MermaidModule = typeof import('mermaid')['default']
 
 let modulePromise: Promise<MermaidModule> | null = null
 
-/** 论文风的浅色主题，和界面 token 保持一致 */
+/**
+ * 浅色主题：底色跟界面 token 保持一致，图形本身用一组亮一些的蓝绿橙紫。
+ * 之前的灰阶配色在饼图 / 甘特图上几乎分不出区块，这里把各图种的常用变量都显式设好。
+ */
 const THEME_VARIABLES = {
   background: '#ffffff',
-  primaryColor: '#f2f4f6',
-  primaryTextColor: '#1c2024',
-  primaryBorderColor: '#c9ced6',
-  secondaryColor: '#e9edf1',
-  tertiaryColor: '#f7f8fa',
-  lineColor: '#7b828c',
+  // 流程图 / 时序图节点
+  primaryColor: '#e6f0ff',
+  primaryTextColor: '#1c2a3a',
+  primaryBorderColor: '#7aa5e8',
+  secondaryColor: '#fff0dd',
+  secondaryBorderColor: '#f0a55e',
+  tertiaryColor: '#e5f7ee',
+  tertiaryBorderColor: '#5fc48d',
+  lineColor: '#5b7fa8',
   textColor: '#1c2024',
-  mainBkg: '#f2f4f6',
-  nodeBorder: '#c9ced6',
-  clusterBkg: '#f7f8fa',
-  clusterBorder: '#d8dde3',
+  mainBkg: '#e6f0ff',
+  nodeBorder: '#7aa5e8',
+  clusterBkg: '#f5f9ff',
+  clusterBorder: '#b9d2f0',
+  edgeLabelBackground: '#ffffff',
+  titleColor: '#1c2024',
+  // 饼图：亮色扇区 + 白色文字，图例仍用深色
+  pie1: '#6ea8f0',
+  pie2: '#f2a65a',
+  pie3: '#5fc48d',
+  pie4: '#a98be8',
+  pie5: '#ef7f9e',
+  pie6: '#4fc3d7',
+  pie7: '#dfbe5a',
+  pie8: '#8f9ce8',
+  pie9: '#7bc9a4',
+  pie10: '#e59270',
+  pie11: '#9c8fdd',
+  pie12: '#68b8d4',
+  pieTitleTextColor: '#1c2024',
+  pieSectionTextColor: '#ffffff',
+  pieLegendTextColor: '#3a4655',
+  pieStrokeColor: '#ffffff',
+  pieOuterStrokeColor: '#d9e2ec',
+  pieSectionTextSize: '14px',
+  pieTitleTextSize: '17px',
+  // 甘特图
+  sectionBkgColor: '#f5f8fc',
+  altSectionBkgColor: '#ffffff',
+  gridColor: '#dbe4ee',
+  tickColor: '#6c7d92',
+  taskBkgColor: '#7aa5e8',
+  taskBorderColor: '#5b87c9',
+  activeTaskBkgColor: '#5fc48d',
+  activeTaskBorderColor: '#3fa06e',
+  doneTaskBkgColor: '#c8d2de',
+  doneTaskBorderColor: '#a9b6c6',
+  critBkgColor: '#ef7f9e',
+  critBorderColor: '#d45f80',
+  todayLineColor: '#e06060',
+  taskTextColor: '#1c2024',
+  taskTextOutsideColor: '#3a4655',
   fontSize: '13px',
   fontFamily: 'system-ui, "Segoe UI", "Microsoft YaHei", sans-serif'
 }

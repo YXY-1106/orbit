@@ -1,6 +1,63 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+
+/** 左侧导航：一项对应一块独立面板，不再把所有设置堆在一页里滚动定位 */
+interface SettingsPane {
+  group: string
+  key: string
+  label: string
+  title: string
+  desc: string
+}
+
+const PANES: SettingsPane[] = [
+  { group: '应用', key: 'general', label: '通用', title: '通用',
+    desc: '启动行为、主题与默认工作区位置。' },
+  { group: '应用', key: 'shortcuts', label: '快捷键', title: '快捷键',
+    desc: '常用操作的按键；改完立即保存，下次启动生效。' },
+  { group: '应用', key: 'window', label: '窗口与小窗', title: '窗口与小窗',
+    desc: '透明度和置顶层级影响桌面上的置顶小窗。' },
+  { group: '应用', key: 'external', label: 'AI 与外部工具', title: 'AI 与外部工具',
+    desc: '让外部工具读懂这个工作区的约定。' },
+  { group: '工作区', key: 'appearance', label: '外观与排版', title: '外观与排版',
+    desc: '跟着工作区文件夹走，存放在 .orbit/config.json，换电脑也在。' },
+  { group: '工作区', key: 'editor', label: '编辑器', title: '编辑器',
+    desc: '字体、行号、自动换行与自动保存等编辑习惯。' },
+  { group: '工作区', key: 'data', label: '文件与数据', title: '文件与数据',
+    desc: '附件目录、回收目录与全文搜索索引。' },
+  { group: '关于', key: 'about', label: '版本与数据', title: '版本与数据',
+    desc: '既不属于应用也不属于某个工作区。' },
+]
+
+const GROUPS = Array.from(new Set(PANES.map(p => p.group))).map(name => ({
+  name,
+  items: PANES.filter(p => p.group === name),
+}))
+
+const emit = defineEmits<{ (e: 'close'): void }>()
+const activePane = ref(PANES[0].key)
+const contentEl = ref<HTMLElement | null>(null)
+const activeMeta = computed(() => PANES.find(p => p.key === activePane.value) ?? PANES[0])
+
+function selectPane(key: string) {
+  if (!PANES.some(p => p.key === key)) return
+  activePane.value = key
+  contentEl.value?.scrollTo({ top: 0 })
+}
+
+function closeSettings() {
+  emit('close')
+}
 import type { AppSettings } from '../../../preload'
+import {
+  DEFAULT_KEYBINDINGS,
+  KEYBINDING_ACTIONS,
+  KEYBINDING_META,
+  KEY_MODIFIERS,
+  formatKeys,
+  type KeybindingAction,
+  type Keybindings
+} from '../../../shared/keybindings'
 import { setAutosaveDelay, workspace } from '../composables/useWorkspace'
 import Select from '../components/Select.vue'
 
@@ -22,6 +79,7 @@ const settings = ref<AppSettings>({
   windowOpacity: 85,
   windowLevel: 'alwaysOnTop',
   autoLaunch: false,
+  keybindings: { ...DEFAULT_KEYBINDINGS },
 })
 
 let offChanged: (() => void) | null = null
@@ -33,11 +91,22 @@ onMounted(async () => {
   })
   // 启动时把已保存的主题应用到 DOM
   applyTheme(settings.value.theme)
+  document.addEventListener('keydown', onRecordKeydown)
+  document.addEventListener('keydown', onSettingsKeydown)
 })
 
 onUnmounted(() => {
   offChanged?.()
+  document.removeEventListener('keydown', onRecordKeydown)
+  document.removeEventListener('keydown', onSettingsKeydown)
+  window.clearTimeout(toastTimer)
 })
+
+/** Esc 关设置；快捷键弹窗正在用时交给它自己处理 */
+function onSettingsKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || recording.value || showKeybindings.value) return
+  closeSettings()
+}
 
 /** 通用保存函数：所有设置项都走这里，选了就立即存 */
 async function save(patch: Partial<AppSettings>) {
@@ -98,23 +167,167 @@ const toggles = ref({
   syncScroll: true,
   showLineNumbers: false,
 })
+
+/* ------------------------------------------------------------------
+   快捷键：设置页只读展示 + 编辑弹窗 + 录制弹窗
+   与 ui.html 设置页保持一致；改动落到应用级 settings.json
+   ------------------------------------------------------------------ */
+const keyRows = computed(() =>
+  KEYBINDING_ACTIONS.map((action) => ({
+    action,
+    ...KEYBINDING_META[action],
+    keys: settings.value.keybindings?.[action] ?? DEFAULT_KEYBINDINGS[action],
+  }))
+)
+
+const showKeybindings = ref(false)
+const recording = ref<KeybindingAction | null>(null)
+const recordedKeys = ref<string[]>([])
+const recordError = ref('')
+
+const toastText = ref('')
+let toastTimer = 0
+
+function showToast(message: string) {
+  toastText.value = message
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => (toastText.value = ''), 2400)
+}
+
+function openKeybindings() {
+  showKeybindings.value = true
+}
+
+function startRecord(action: KeybindingAction) {
+  recording.value = action
+  recordedKeys.value = []
+  recordError.value = ''
+  showKeybindings.value = false
+}
+
+/** 取消 / ✕ / Esc 都回到快捷键列表 */
+function closeRecord() {
+  recording.value = null
+  recordedKeys.value = []
+  recordError.value = ''
+  showKeybindings.value = true
+}
+
+/** 录制中的组合键是否可用：得有非修饰键，且不能和别的动作撞 */
+const canConfirm = computed(
+  () => recordedKeys.value.length > 0 && !recordError.value
+)
+
+/** 把 KeyboardEvent 转成界面上显示的键名，与 ui.html 的 getKeyName 一致 */
+function friendlyKey(e: KeyboardEvent): string {
+  const keyMap: Record<string, string> = {
+    ' ': 'Space',
+    Escape: 'Esc',
+    ArrowUp: 'Up',
+    ArrowDown: 'Down',
+    ArrowLeft: 'Left',
+    ArrowRight: 'Right',
+  }
+  const key = e.key
+  if (/^F\d{1,2}$/.test(key)) return key
+  if (keyMap[key]) return keyMap[key]
+  if (key.length === 1) return key.toUpperCase()
+  return key
+}
+
+function onRecordKeydown(e: KeyboardEvent) {
+  if (!recording.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.key === 'Escape') {
+    closeRecord()
+    return
+  }
+
+  const keys: string[] = []
+  if (e.ctrlKey) keys.push('Ctrl')
+  if (e.shiftKey) keys.push('Shift')
+  if (e.altKey) keys.push('Alt')
+  if (e.metaKey) keys.push('Cmd')
+  const key = friendlyKey(e)
+  if (key && !['Control', 'Shift', 'Alt', 'Meta'].includes(key)) keys.push(key)
+  recordedKeys.value = keys
+
+  if (!keys.some((k) => !KEY_MODIFIERS.includes(k))) {
+    recordError.value = '请按下一个包含字母、数字或功能键的组合'
+    return
+  }
+
+  const combo = formatKeys(keys)
+  const conflict = KEYBINDING_ACTIONS.find(
+    (action) =>
+      action !== recording.value &&
+      formatKeys(settings.value.keybindings?.[action] ?? DEFAULT_KEYBINDINGS[action]) === combo
+  )
+  recordError.value = conflict ? `与「${KEYBINDING_META[conflict].name}」冲突，请换一个` : ''
+}
+
+async function confirmRecord() {
+  if (!recording.value || !canConfirm.value) return
+  const combo = formatKeys(recordedKeys.value)
+  const next: Keybindings = {
+    ...settings.value.keybindings,
+    [recording.value]: [...recordedKeys.value],
+  }
+  await save({ keybindings: next })
+  showToast(`已保存快捷键：${combo}`)
+  closeRecord()
+}
+
+async function resetKeybindings() {
+  await save({ keybindings: { ...DEFAULT_KEYBINDINGS } })
+  showToast('快捷键已恢复默认')
+}
+
+/** 文件与数据：搜索索引可从工作区文件完全重建 */
+async function rebuildIndex() {
+  const ok = await window.orbit.search.rebuild()
+  showToast(ok ? '搜索索引已重建' : '重建失败：还没有打开工作区')
+}
 </script>
 
 
 <template>
-  <div class="settings">
-    <!-- 页面头部 -->
-    <div class="st-head">
-      <h1>设置</h1>
-      <p>只放「应用怎么运行」，不放「内容是什么」。所有内容归工作区的文件管。</p>
-    </div>
+  <!-- 设置弹窗：左侧按类型导航，右侧只显示当前面板 -->
+  <div class="settings-overlay" @click.self="closeSettings">
+    <div class="settings-panel">
+      <aside class="settings-side">
+        <div class="settings-side-title">设置</div>
+        <nav class="settings-nav">
+          <template v-for="group in GROUPS" :key="group.name">
+            <div class="sm-group">{{ group.name }}</div>
+            <button
+              v-for="pane in group.items"
+              :key="pane.key"
+              class="sm-nav"
+              :class="{ active: activePane === pane.key }"
+              @click="selectPane(pane.key)"
+            >{{ pane.label }}</button>
+          </template>
+        </nav>
+        <div class="settings-side-foot">
+          <span>应用级设置</span>
+          <span>不写入笔记内容</span>
+        </div>
+      </aside>
 
-    <!-- ===== 应用设置 ===== -->
-    <div class="st-group">
-      <h2>应用设置</h2>
-    </div>
+      <div class="settings-main">
+        <div class="settings-head">
+          <div>
+            <h2>{{ activeMeta.title }}</h2>
+            <p>{{ activeMeta.desc }}</p>
+          </div>
+          <button class="settings-close" aria-label="关闭设置" @click="closeSettings">✕</button>
+        </div>
 
+        <div ref="contentEl" class="settings-content">
     <!-- 通用 -->
+    <section v-if="activePane === 'general'" class="settings-pane">
     <div class="st-sec">
       <h2>通用</h2>
 
@@ -179,49 +392,34 @@ const toggles = ref({
 
       <div class="srow">
         <div class="sk">默认工作区位置<div class="sd">新建的工作区默认放在这里</div></div>
-        <div class="sv grow">
-          <div class="pathbox">{{ settings.defaultWorkspaceDir || '(未设置)' }}</div>
-          <button class="sbtn" @click="pickDefaultDir">更换</button>
-        </div>
+        <div class="sv grow"><div class="pathbox">{{ settings.defaultWorkspaceDir || '(未设置)' }}</div></div>
+        <button class="sbtn" @click="pickDefaultDir">更换</button>
       </div>
     </div>
+
+    </section>
 
     <!-- 快捷键 -->
+    <section v-if="activePane === 'shortcuts'" class="settings-pane">
     <div class="st-sec">
       <h2>快捷键</h2>
-      <div class="keys">
-        <div class="krow">
-          <span class="kn">快速切换文件</span>
-          <span class="kbd">Ctrl + O</span>
-        </div>
-        <div class="krow">
-          <span class="kn">新建笔记</span>
-          <span class="kbd">Ctrl + N</span>
-        </div>
-        <div class="krow">
-          <span class="kn">在新标签打开</span>
-          <span class="kbd">Ctrl + 单击</span>
-        </div>
-        <div class="krow">
-          <span class="kn">全文搜索</span>
-          <span class="kbd">Ctrl + Shift + F</span>
-        </div>
-        <div class="krow">
-          <span class="kn">收起 / 展开侧栏</span>
-          <span class="kbd">Ctrl + B</span>
-        </div>
-        <div class="krow">
-          <span class="kn">重命名</span>
-          <span class="kbd">F2</span>
-        </div>
-        <div class="krow">
-          <span class="kn" style="color: var(--ink-3)">自定义快捷键</span>
-          <button class="sbtn">编辑</button>
+      <div v-for="row in keyRows" :key="row.action" class="krow">
+        <span class="kn">{{ row.name }}<span class="ksub">{{ row.desc }}</span></span>
+        <span class="kbd"><i v-for="key in row.keys" :key="key">{{ key }}</i></span>
+      </div>
+      <div class="krow">
+        <span class="kn">自定义快捷键<span class="ksub">修改后立即保存，下次启动生效</span></span>
+        <div class="kedit">
+          <button class="sbtn" @click="openKeybindings">编辑</button>
+          <button class="sbtn" @click="resetKeybindings">恢复默认</button>
         </div>
       </div>
     </div>
 
+    </section>
+
     <!-- 窗口与小窗 -->
+    <section v-if="activePane === 'window'" class="settings-pane">
     <div class="st-sec">
       <h2>窗口与小窗<span class="chip">部分 v3.0</span></h2>
 
@@ -260,7 +458,10 @@ const toggles = ref({
       </div>
     </div>
 
+    </section>
+
     <!-- AI 与外部工具 -->
+    <section v-if="activePane === 'external'" class="settings-pane">
     <div class="st-sec">
       <h2>AI 与外部工具<span class="chip">v4.0</span></h2>
 
@@ -277,13 +478,11 @@ const toggles = ref({
       </div>
     </div>
 
-    <!-- ===== 本工作区设置 ===== -->
-    <div class="st-group">
-      <h2>本工作区设置</h2>
-      <p>跟着工作区文件夹走，存放在 <code>.orbit/config.json</code>，换电脑也在。</p>
-    </div>
+    </section>
 
     <!-- 外观与排版 -->
+    <section v-if="activePane === 'appearance'" class="settings-pane">
+    <div class="pane-intro">跟着工作区文件夹走，存放在 <code>.orbit/config.json</code>，换电脑也在。</div>
     <div class="st-sec">
       <h2>外观与排版</h2>
 
@@ -321,7 +520,10 @@ const toggles = ref({
       </div>
     </div>
 
+    </section>
+
     <!-- 编辑器 -->
+    <section v-if="activePane === 'editor'" class="settings-pane">
     <div class="st-sec">
       <h2>编辑器</h2>
 
@@ -399,7 +601,10 @@ const toggles = ref({
       </div>
     </div>
 
+    </section>
+
     <!-- 文件与数据 -->
+    <section v-if="activePane === 'data'" class="settings-pane">
     <div class="st-sec">
       <h2>文件与数据</h2>
 
@@ -425,31 +630,225 @@ const toggles = ref({
           <span style="font-size: 12px; color: var(--ink-3)">天</span>
         </div>
       </div>
+
+      <div class="srow">
+        <div class="sk">搜索索引<div class="sd">索引可从文件完全重建</div></div>
+        <div class="sv">
+          <button class="sbtn" :disabled="!workspace.root" @click="rebuildIndex">重建索引</button>
+        </div>
+      </div>
     </div>
 
+    </section>
+
     <!-- 版本与数据 -->
+    <section v-if="activePane === 'about'" class="settings-pane">
+    <div class="pane-intro">既不属于应用也不属于某个工作区。</div>
     <div class="st-sec">
       <h2>版本与数据</h2>
-
       <div class="srow">
-        <div class="sk">应用版本</div>
-        <div class="sv">v1.0.0 (Build 2024)</div>
+        <div class="sk">版本</div>
+        <div class="sv version">v1.1.0 · 构建 2026-12-10</div>
       </div>
-
-      <div class="srow">
-        <div class="sk">检查更新</div>
-        <div class="sv">
-          <button class="sbtn">立即检查</button>
+    </div>
+    </section>
         </div>
       </div>
     </div>
   </div>
+
+  <!-- 快捷键编辑弹窗：Teleport 到 .app，避免被设置页滚动容器裁切 -->
+  <Teleport to=".app">
+    <div v-if="showKeybindings" class="kb-modal" @click.self="showKeybindings = false">
+      <div class="kb-box">
+        <div class="kb-head">
+          <h3>自定义快捷键</h3>
+          <button class="mx" aria-label="关闭" @click="showKeybindings = false">✕</button>
+        </div>
+        <div class="kb-body">
+          <div class="kb-list">
+            <div v-for="row in keyRows" :key="row.action" class="kb-row">
+              <div class="kb-name">
+                {{ row.name }}
+                <div class="ksub">{{ row.desc }}</div>
+              </div>
+              <span class="kb-current kbd"><i v-for="key in row.keys" :key="key">{{ key }}</i></span>
+              <button class="sbtn" @click="startRecord(row.action)">修改</button>
+            </div>
+          </div>
+          <div class="mhint">
+            修改后立即保存，下次启动生效。<code>Esc</code> 可取消录制。
+          </div>
+        </div>
+        <div class="kb-foot">
+          <button class="sbtn" @click="resetKeybindings">恢复默认</button>
+          <button class="sbtn" @click="showKeybindings = false">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 录制弹窗：盖在列表弹窗上 -->
+    <div v-if="recording" class="kb-modal record">
+      <div class="kb-box small">
+        <div class="kb-head">
+          <h3>修改快捷键</h3>
+          <button class="mx" aria-label="关闭" @click="closeRecord">✕</button>
+        </div>
+        <div class="kb-body centered">
+          <p class="record-action">修改「{{ KEYBINDING_META[recording].name }}」的快捷键</p>
+          <div class="record-label">请按下新快捷键</div>
+          <div class="record-display">
+            <span v-if="recordedKeys.length" class="kbd">
+              <i v-for="key in recordedKeys" :key="key">{{ key }}</i>
+            </span>
+            <span v-else>—</span>
+          </div>
+          <div v-if="recordError" class="record-error">{{ recordError }}</div>
+          <p class="record-hint">
+            支持 Ctrl、Shift、Alt、Cmd 修饰键与字母、数字、F1-F12、特殊键。<br>
+            至少按下一个非修饰键；不能与已有快捷键冲突。
+          </p>
+        </div>
+        <div class="kb-foot">
+          <button class="sbtn" @click="closeRecord">取消</button>
+          <button class="sbtn dark" :disabled="!canConfirm" @click="confirmRecord">确认</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="toastText" class="toast-kb">{{ toastText }}</div>
+  </Teleport>
 </template>
 
 <style scoped>
-.settings {
-  padding: 44px 56px 72px;
-  max-width: 900px;
+/* 设置弹窗：结构与 ui.html 一致，遮罩只覆盖应用卡片 */
+.settings-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 250;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  box-sizing: border-box;
+  background: rgba(10, 15, 22, 0.3);
+}
+.settings-panel {
+  width: 980px;
+  max-width: 100%;
+  height: min(720px, calc(100vh - 56px));
+  display: flex;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 28px 80px rgba(10, 15, 22, 0.24);
+}
+.settings-side {
+  width: 180px;
+  flex-shrink: 0;
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line-soft);
+  background: var(--hover);
+}
+.settings-side-title {
+  padding: 0 10px 14px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sm-group {
+  padding: 12px 10px 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+.sm-nav {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  background: transparent;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s, color 0.15s;
+}
+.sm-nav:hover { background: var(--line-soft); color: var(--ink-2); }
+.sm-nav.active {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  border: 1px solid var(--line-soft);
+}
+.settings-side-foot {
+  margin-top: auto;
+  padding: 12px 10px 2px;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ink-4);
+}
+.settings-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.settings-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 20px 28px 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.settings-head h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.settings-head p { font-size: 12px; color: var(--ink-3); margin-top: 6px; line-height: 1.6; }
+.settings-close {
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  color: var(--ink-4);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  transition: background 0.15s, color 0.15s;
+}
+.settings-close:hover { background: var(--line-soft); color: var(--ink); }
+.settings-content { flex: 1; min-height: 0; overflow: auto; padding: 28px 32px 52px; }
+.settings-content .st-sec { margin-top: 0; }
+/* 弹窗头部已显示当前分类，卡片内不再重复一条同名标题 */
+.settings-content .st-sec > h2 { display: none; }
+.pane-intro {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.7;
+  margin: -6px 0 16px;
+  padding-left: 1px;
+}
+.pane-intro code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--line-soft);
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: var(--ink-2);
 }
 
 .st-head {
@@ -476,6 +875,9 @@ const toggles = ref({
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
+.st-group:first-of-type {
+  margin-top: 24px;
+}
 .st-group h2 {
   font-size: 13px;
   font-weight: 600;
@@ -501,7 +903,7 @@ const toggles = ref({
 .st-sec {
   margin-top: 16px;
   border: 1px solid var(--line);
-  border-radius: 15px;
+  border-radius: var(--radius);
   overflow: hidden;
   background: var(--paper);
 }
@@ -562,9 +964,11 @@ const toggles = ref({
   align-items: center;
   gap: 10px;
 }
+/* 路径这类"占满剩余空间"的值：内容整体靠右，路径本身也右对齐 */
 .srow .sv.grow {
   margin-left: 0;
   flex: 1;
+  justify-content: flex-end;
 }
 
 /* 开关 */
@@ -599,27 +1003,6 @@ const toggles = ref({
 .toggle.dim {
   opacity: 0.4;
   cursor: default;
-}
-
-/* 下拉 */
-.select {
-  height: 34px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--paper);
-  padding: 0 10px;
-  font-family: var(--font-sans);
-  font-size: 13px;
-  color: var(--ink);
-  outline: none;
-  cursor: pointer;
-  transition: border-color 0.15s;
-}
-.select:focus {
-  border-color: var(--ink-3);
-}
-.select {
-  min-width: 150px;
 }
 
 /* 数字步进 */
@@ -678,9 +1061,26 @@ const toggles = ref({
   border-color: var(--ink);
   color: var(--ink);
 }
+.sbtn.dark {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+.sbtn.dark:hover {
+  opacity: 0.85;
+}
+.sbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  border-color: var(--line);
+  color: var(--ink-3);
+}
 
-/* 路径显示 */
+/* 路径显示：占满可用宽度并右对齐；过长时保留尾段目录名 */
 .pathbox {
+  flex: 1;
+  min-width: 0;
+  max-width: 420px;
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--ink-2);
@@ -691,40 +1091,258 @@ const toggles = ref({
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 420px;
+  text-align: right;
 }
 
-/* 快捷键表 */
-.keys {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow: hidden;
-  margin: 14px 20px;
-}
+/* 快捷键表：直接铺在卡片里，不再套一层描边盒子 */
 .krow {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 13px 16px;
+  padding: 13px 20px;
   border-bottom: 1px solid var(--line-soft);
   font-size: 13px;
   color: var(--ink-2);
+  transition: background 0.14s;
+}
+.krow:hover {
+  background: var(--hover);
 }
 .krow:last-child {
   border-bottom: none;
 }
 .krow .kn {
   flex: 1;
+  min-width: 0;
+}
+.krow .ksub {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 3px;
+  line-height: 1.5;
+}
+.krow .kedit {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }
 .kbd {
+  display: inline-flex;
+  align-items: center;
   font-family: var(--font-mono);
   font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.kbd i {
+  font-style: normal;
   background: var(--hover);
   border: 1px solid var(--line);
   border-bottom-width: 2px;
   border-radius: 5px;
   padding: 3px 7px;
   color: var(--ink-2);
+}
+.kbd i + i::before {
+  content: '+';
+  color: var(--ink-4);
+  margin: 0 6px;
+}
+.krow:hover .kbd i {
+  background: var(--paper);
+}
+
+.version {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+
+/* ---------- 快捷键编辑 / 录制弹窗 ---------- */
+.kb-modal {
+  position: absolute;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 15, 22, 0.26);
+}
+.kb-modal.record {
+  z-index: 310;
+}
+.kb-box {
+  width: 640px;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 24px 64px rgba(10, 15, 22, 0.22);
+}
+.kb-box.small {
+  width: 480px;
+}
+.kb-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+.kb-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.mx {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--ink-4);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 5px;
+}
+.mx:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+.kb-body {
+  padding: 20px 22px;
+  overflow: auto;
+  min-height: 0;
+}
+.kb-body.centered {
+  text-align: center;
+}
+.kb-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+.kb-list {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.kb-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.kb-row:last-child {
+  border-bottom: none;
+}
+.kb-row .kb-name {
+  width: 200px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--ink);
+  font-weight: 500;
+  text-align: left;
+}
+.kb-row .kb-name .ksub {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-weight: 400;
+  margin-top: 3px;
+  line-height: 1.5;
+}
+.kb-row .kb-current {
+  flex: 1;
+  min-width: 0;
+}
+.kb-row .sbtn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.mhint {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 16px;
+  line-height: 1.6;
+  text-align: left;
+}
+.mhint code,
+.record-hint code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.record-action {
+  font-size: 13px;
+  color: var(--ink-2);
+  margin-bottom: 24px;
+}
+.record-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-bottom: 8px;
+}
+.record-display {
+  font-size: 28px;
+  font-family: var(--font-mono);
+  color: var(--ink);
+  font-weight: 600;
+  padding: 20px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.record-display .kbd i {
+  font-size: 20px;
+  padding: 6px 12px;
+  background: var(--paper);
+  border-radius: 7px;
+}
+.record-error {
+  font-size: 11.5px;
+  color: var(--ink);
+  font-weight: 600;
+  margin-top: 14px;
+}
+.record-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 16px;
+  line-height: 1.6;
+}
+
+/* 轻量 toast */
+.toast-kb {
+  position: absolute;
+  left: 50%;
+  bottom: 52px;
+  transform: translateX(-50%);
+  background: var(--ink);
+  color: #fff;
+  font-size: 12.5px;
+  padding: 9px 16px;
+  border-radius: 8px;
+  z-index: 400;
   white-space: nowrap;
+  pointer-events: none;
 }
 </style>

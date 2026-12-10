@@ -9,6 +9,7 @@ import { getSessionRoot, hasSessionRoot } from './session'
 import { rememberWrite } from './writeTrack'
 import { resolveAssetRel } from './assets'
 import type { NoteDoc, NoteMutationResult, RecentNote } from '../shared/types'
+import { computeSaveStats } from '../shared/diff'
 
 /** 这些目录不参与笔记操作，既是扫描忽略项也是写入禁区 */
 const IGNORED = new Set(['.orbit', '.git', 'node_modules'])
@@ -124,10 +125,14 @@ async function recentNotes(limit: number): Promise<RecentNote[]> {
 
 async function writeNote(rel: string, content: string): Promise<NoteMutationResult> {
   const abs = relToAbs(rel)
+  // 先读磁盘现状：写回去的内容由编辑器原文决定，不重新排版任何一行，
+  // 所以 git / 外部 diff 只会看到真正改过的行。这里只额外算一份统计给状态栏。
+  const before = await fs.readFile(abs, 'utf8').catch(() => '')
+  const stats = computeSaveStats(before, content)
   await atomicWriteFile(abs, content)
   // 登记本次写入，watcher 收到事件时据此丢弃回环
   rememberWrite(abs, content)
-  return { ok: true, relPath: rel }
+  return { ok: true, relPath: rel, stats }
 }
 
 async function createNote(parentRel: string, nameRaw: string): Promise<NoteMutationResult> {

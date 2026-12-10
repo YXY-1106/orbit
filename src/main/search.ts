@@ -2,6 +2,7 @@ import MiniSearch from 'minisearch'
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import { ipcMain } from 'electron'
+import { scanWorkspace } from '../core/workspace/scan'
 import { getSessionRoot } from './session'
 import type { SearchHit, WorkspaceNode } from '../shared/types'
 
@@ -194,6 +195,17 @@ function escapeRegExp(text: string): string {
 }
 
 export function registerSearchIpc(): void {
+  /** 设置页「重建索引」：从当前工作区文件重新扫一遍，索引不落盘 */
+  ipcMain.handle('search:rebuild', async () => {
+    try {
+      const root = getSessionRoot()
+      await rebuildSearchIndex(root, await scanWorkspace(root))
+      return true
+    } catch {
+      return false
+    }
+  })
+
   ipcMain.handle('search:query', (_e, query: unknown, limit: unknown) => {
     try {
       getSessionRoot()

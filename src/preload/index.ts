@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { ClipboardItem, clipboard, contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
   CloseBehavior,
@@ -78,7 +78,33 @@ const api = {
     beginResize: (dir: string, screenX: number, screenY: number): Promise<boolean> =>
       ipcRenderer.invoke('window:beginResize', dir, screenX, screenY),
     resizeTo: (x: number, y: number): Promise<void> => ipcRenderer.invoke('window:resizeMove', x, y),
-    endResize: (): Promise<void> => ipcRenderer.invoke('window:endResize')
+    endResize: (): Promise<void> => ipcRenderer.invoke('window:endResize'),
+
+    /** 把标签页拖到独立窗口；x/y 是屏幕坐标，用来让新窗口出现在松手位置 */
+    openNote: (relPath: string, x?: number, y?: number): Promise<boolean> =>
+      ipcRenderer.invoke('window:openNote', relPath, x, y)
+  },
+
+  /** 文档右键菜单用的剪贴板能力；比浏览器 API 在 Electron 里更稳 */
+  clipboard: {
+    readText: (): Promise<string> => clipboard.readText(),
+    writeText: (text: string): Promise<void> => clipboard.writeText(text),
+    readHtml: async (): Promise<string> => {
+      const items = await clipboard.read()
+      for (const item of items) {
+        if (!item.types.includes('text/html')) continue
+        const blob = await item.getType('text/html')
+        return blob.text()
+      }
+      return ''
+    },
+    writeRich: (text: string, html: string): Promise<void> =>
+      clipboard.write([
+        new ClipboardItem({
+          'text/plain': text,
+          'text/html': html
+        })
+      ])
   },
 
   settings: {
@@ -195,6 +221,8 @@ const api = {
     /** 工作区全文搜索：中文按二元组切词，返回命中片段与行号 */
     query: (query: string, limit?: number): Promise<SearchHit[]> =>
       ipcRenderer.invoke('search:query', query, limit),
+    /** 设置页「重建索引」：从工作区文件重新构建内存索引 */
+    rebuild: (): Promise<boolean> => ipcRenderer.invoke('search:rebuild'),
     /** 反向链接：哪些笔记写了 [[title]] */
     backlinks: (title: string): Promise<SearchHit[]> =>
       ipcRenderer.invoke('search:backlinks', title)

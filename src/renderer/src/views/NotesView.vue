@@ -81,11 +81,16 @@ const backlinks = ref<SearchHit[]>([])
 const moreOpen = ref(false)
 /** 标签页右键菜单：记录被右击的标签与鼠标位置 */
 const tabMenu = ref<{ relPath: string; x: number; y: number } | null>(null)
+/** 状态栏的 diff 详情弹层 */
+const saveInfoOpen = ref(false)
 /** 当前标签在标签栏中的位置，用来判断「关闭右侧」有没有可关的标签 */
 const tabMenuIndex = computed(() => {
   const rel = tabMenu.value?.relPath
   return rel ? notes.tabs.findIndex((t) => t.relPath === rel) : -1
 })
+/** 标签拖出状态：拖过阈值才生成独立窗口，普通点击仍然只是切标签 */
+const tabDrag = ref<{ relPath: string; startX: number; startY: number; moved: boolean } | null>(null)
+const suppressTabClick = ref(false)
 
 /** 三种视图按这个顺序循环，图标按钮点一次切到下一个 */
 const MODES = [
@@ -104,6 +109,10 @@ const PREVIEWABLE_RE = /\.(pdf|png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i
 
 /** 当前标签是只读文件时，右侧换成文件查看器 */
 const isFileTab = computed(() => tabKindOf(notes.active) === 'file')
+
+function isNotePath(relPath: string | null | undefined): boolean {
+  return !!relPath && /\.md$/i.test(relPath)
+}
 
 /** 过滤时按名称保留命中项；目录只要后代命中就保留 */
 function filterNodes(nodes: WorkspaceNode[], keyword: string): WorkspaceNode[] {
@@ -149,6 +158,28 @@ const saveText = computed(() => {
   if (notes.saveState === 'saving') return '保存中…'
   if (notes.saveState === 'dirty') return '有未保存改动'
   return '已保存'
+})
+
+/** 字数：按非空白字符计，中文一个字算一个，英文连续字母也按字符计 */
+const wordCount = computed(() => {
+  void notes.contentVersion
+  if (!notes.active || isFileTab.value) return 0
+  return getText(notes.active).replace(/\s/g, '').length
+})
+
+const lastSavedText = computed(() => {
+  const at = notes.lastSave?.at
+  if (!at) return '尚未保存'
+  const d = new Date(at)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+})
+
+const diffSummary = computed(() => {
+  const s = notes.lastSave
+  if (!s) return '无保存记录'
+  if (!s.writtenLines) return '仅查看 · 0 行重写'
+  return `仅 ${s.writtenLines} 行 · ${s.unchangedLines} 未改`
 })
 
 /** 打开文件时把它所在的目录链展开，树里能直接看到 */
@@ -288,6 +319,7 @@ function closeMenu(): void {
   menu.value = null
   moreOpen.value = false
   tabMenu.value = null
+  saveInfoOpen.value = false
 }
 
 /* ---------- 标签页右键菜单 ---------- */
@@ -369,6 +401,57 @@ function tabTrash(): void {
   const rel = tabMenu.value?.relPath
   tabMenu.value = null
   if (rel) askTrash(rel)
+}
+
+/**
+ * 让主进程开一个只显示这篇笔记的窗口。
+ * 拖动出来时 closeSource=true：原窗口的标签先落盘再关掉；右键菜单打开则保留原标签。
+ */
+async function openDetachedTab(
+  relPath: string,
+  x?: number,
+  y?: number,
+  closeSource = false
+): Promise<void> {
+  if (!isNotePath(relPath)) return
+  const ok = await window.orbit.window.openNote(relPath, x, y)
+  if (ok && closeSource) await closeTab(relPath)
+}
+
+function tabOpenDetached(): void {
+  const rel = tabMenu.value?.relPath
+  tabMenu.value = null
+  if (rel) void openDetachedTab(rel)
+}
+
+function onTabPointerDown(tab: NoteTab, e: PointerEvent): void {
+  if (e.button !== 0 || !isNotePath(tab.relPath)) return
+  tabDrag.value = { relPath: tab.relPath, startX: e.clientX, startY: e.clientY, moved: false }
+  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+}
+
+function onTabPointerMove(e: PointerEvent): void {
+  const drag = tabDrag.value
+  if (!drag) return
+  if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) > 8) drag.moved = true
+}
+
+function onTabPointerUp(e: PointerEvent): void {
+  const drag = tabDrag.value
+  tabDrag.value = null
+  if (!drag?.moved) return
+  const distance = Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY)
+  if (distance < 64) return
+  suppressTabClick.value = true
+  void openDetachedTab(drag.relPath, e.screenX, e.screenY, true)
+}
+
+function onTabClick(tab: NoteTab): void {
+  if (suppressTabClick.value) {
+    suppressTabClick.value = false
+    return
+  }
+  setActive(tab.relPath)
 }
 
 /** 切到下一个视图：实时预览 → 源码 → 分屏 → 实时预览，一个图标按钮轮转 */
@@ -788,10 +871,14 @@ onUnmounted(() => {
             v-for="tab in notes.tabs"
             :key="tab.relPath"
             class="tab"
-            :class="{ active: tab.relPath === notes.active }"
+            :class="{ active: tab.relPath === notes.active, dragging: tabDrag?.relPath === tab.relPath && tabDrag.moved }"
             :data-tip="tab.relPath"
-            @click="setActive(tab.relPath)"
+            @click="onTabClick(tab)"
             @contextmenu.prevent="openTabMenu(tab, $event)"
+            @pointerdown="onTabPointerDown(tab, $event)"
+            @pointermove="onTabPointerMove"
+            @pointerup="onTabPointerUp"
+            @pointercancel="tabDrag = null"
           >
             <span class="tn">{{ tab.title }}</span>
             <span v-if="tab.dirty" class="dot" />
@@ -951,9 +1038,50 @@ onUnmounted(() => {
           <span class="st-save" :class="{ dirty: !isFileTab && notes.saveState !== 'saved' }">
             <i class="d" />{{ isFileTab ? '只读' : saveText }}
           </span>
+          <button
+            v-if="!isFileTab"
+            class="st-btn"
+            data-tip="查看最小 diff 保存详情"
+            @click.stop="saveInfoOpen = !saveInfoOpen"
+          >
+            {{ diffSummary }}
+          </button>
+          <span v-if="!isFileTab">{{ wordCount }} 字</span>
+          <span v-if="!isFileTab">UTF-8</span>
+          <span v-if="!isFileTab">上次保存 {{ lastSavedText }}</span>
           <span class="sp" />
+          <button
+            v-if="!isFileTab"
+            class="st-toggle"
+            :class="{ on: notesUi.focusMode }"
+            data-tip="专注模式：只高亮当前行"
+            @click.stop="notesUi.focusMode = !notesUi.focusMode"
+          >
+            专注
+          </button>
+          <button
+            v-if="!isFileTab"
+            class="st-toggle"
+            :class="{ on: notesUi.typewriterMode }"
+            data-tip="打字机模式：光标保持居中"
+            @click.stop="notesUi.typewriterMode = !notesUi.typewriterMode"
+          >
+            打字机
+          </button>
           <span v-if="!isFileTab">自动保存 {{ workspace.config.autosaveDelaySec }} 秒</span>
           <span v-else>{{ notes.active?.split('.').pop()?.toUpperCase() }} 文件</span>
+
+          <div v-if="saveInfoOpen && !isFileTab" class="save-pop" @click.stop>
+            <div class="sp-head">
+              <strong>最小 diff 保存</strong>
+              <button @click="saveInfoOpen = false">×</button>
+            </div>
+            <div class="sp-row"><span>写入行</span><b>{{ notes.lastSave?.writtenLines ?? 0 }}</b></div>
+            <div class="sp-row"><span>未改行</span><b>{{ notes.lastSave?.unchangedLines ?? 0 }}</b></div>
+            <div class="sp-row"><span>格式重写</span><b>{{ notes.lastSave?.reformattedLines ?? 0 }}</b></div>
+            <div class="sp-row"><span>改动段</span><b>{{ notes.lastSave?.hunks ?? 0 }}</b></div>
+            <p>正文按编辑器原文落盘，不重排格式；统计来自磁盘内容与本次写入内容的行级 diff。</p>
+          </div>
         </div>
       </template>
 
@@ -1008,6 +1136,9 @@ onUnmounted(() => {
       </button>
       <button class="mi" @click="tabCloseAll">关闭全部</button>
       <div class="sep" />
+      <button v-if="isNotePath(tabMenu.relPath)" class="mi" @click="tabOpenDetached">
+        在新窗口中打开
+      </button>
       <button class="mi" @click="tabCopyPath">复制路径</button>
       <button class="mi" @click="tabReveal">在文件管理器中显示</button>
       <button class="mi" @click="tabRename">重命名<span class="hk">F2</span></button>
@@ -1241,6 +1372,11 @@ onUnmounted(() => {
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s, color 0.14s;
+}
+
+.tab.dragging {
+  opacity: .45;
+  cursor: grabbing;
 }
 
 .tab:hover {
@@ -1588,6 +1724,7 @@ onUnmounted(() => {
 }
 
 .statusbar {
+  position: relative;
   height: 30px;
   flex-shrink: 0;
   border-top: 1px solid var(--line-soft);
@@ -1620,6 +1757,86 @@ onUnmounted(() => {
 
 .statusbar .sp {
   margin-left: auto;
+}
+
+.statusbar .st-btn,
+.statusbar .st-toggle {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: .03em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.statusbar .st-btn:hover,
+.statusbar .st-toggle:hover {
+  background: var(--hover);
+  border-color: var(--line-soft);
+  color: var(--ink);
+}
+.statusbar .st-toggle.on {
+  background: var(--active);
+  border-color: var(--line-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.save-pop {
+  position: absolute;
+  right: 16px;
+  bottom: 36px;
+  z-index: 30;
+  width: 250px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: 0 14px 36px rgba(10, 15, 22, .16);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+}
+.save-pop .sp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.save-pop .sp-head strong {
+  font-size: 12px;
+  color: var(--ink);
+}
+.save-pop .sp-head button {
+  border: none;
+  background: transparent;
+  color: var(--ink-4);
+  font-size: 14px;
+  cursor: pointer;
+}
+.save-pop .sp-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 3px 0;
+  font-size: 11px;
+}
+.save-pop .sp-row b {
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+.save-pop p {
+  margin-top: 8px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--ink-4);
 }
 
 .empty-editor {

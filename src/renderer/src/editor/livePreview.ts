@@ -22,6 +22,8 @@ export interface LivePreviewOptions {
   onOpenFile: (relPath: string) => void
   /** 双击图片时放大查看；单击仍然是把光标放进语法里编辑 */
   onZoomImage: (src: string, alt: string) => void
+  /** 点击 Mermaid 块右上角的放大按钮时查看大图 */
+  onZoomMermaid: (svg: string) => void
   /** 表格单元格里的链接点击（单元格渲染成 HTML 后，装饰层的点击处理管不到） */
   onOpenHref: (href: string) => void
 }
@@ -71,20 +73,71 @@ const previewTheme = EditorView.theme({
   // 代码块 / HTML 块 / Mermaid 的 class 与分屏阅读共用（styles/markdown-blocks.css），
   // 那里写的是 margin。编辑器里必须换成 padding，否则块下方的光标整行错位。
   // 用更高特异性只覆盖编辑器内的实例，阅读模式不受影响。
+  //
+  // cursor: text —— 这几个块点一下就把光标放进源码（见 revealOnClick），
+  // 不给文本光标的话，用户会以为块是死的、鼠标改不了。
   '.cm-content > .md-code-wrap': {
     margin: '0',
     padding: '12px 0', // 等于原 margin: 12px 0
-    boxSizing: 'border-box'
+    boxSizing: 'border-box',
+    cursor: 'text'
   },
+  // 代码块就地编辑（见 openCodeEditor）：
+  // <pre> 作为定位基准，透明 textarea 用 inset:0 贴住它的内边距盒。
+  // 字体、字号、行高、内边距必须和 .md-code 逐项相同，差一点字就和下面的高亮错位。
+  '.cm-content > .md-code-wrap .md-code': { position: 'relative' },
+  '.md-code-edit': {
+    position: 'absolute',
+    top: '0',
+    left: '0',
+    right: '0',
+    bottom: '0',
+    boxSizing: 'border-box',
+    margin: '0',
+    padding: '12px 14px', // 同 .md-code
+    border: '0',
+    background: 'transparent',
+    // 字看不见、只留光标：用户看到的是下面 <code> 的高亮结果，不是输入框里的纯文本。
+    //
+    // 这里必须用 -webkit-text-fill-color 而不是 color: transparent ——
+    // CM6 会注入 `.cm-content :focus { caret-color: initial !important }`，
+    // initial 就是 currentColor，color 一旦透明，光标也跟着透明，等于没有光标。
+    // 保持 color 正常、只把字形填充色抽掉，光标才是实的。
+    color: 'var(--ink)',
+    WebkitTextFillColor: 'transparent',
+    caretColor: 'var(--ink)',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '12.5px',
+    lineHeight: '1.7',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+    overflow: 'hidden',
+    resize: 'none',
+    outline: 'none',
+    zIndex: '2'
+  },
+  // 选区底色压淡：透明字被选中时不能把下面的高亮整个盖住
+  '.md-code-edit::selection': { background: 'rgba(64, 120, 220, 0.22)' },
+  // 复制按钮：编辑器里外层用 12px padding 顶替了阅读态的 margin，按钮要跟着下移，
+  // 否则下半截被 <pre> 的灰底盖住、点击也会被吃掉；z-index 再压住编辑用的透明输入框
+  '.cm-content > .md-code-wrap .md-copy': { top: '18px', zIndex: '3' },
+  // 编辑中给个浅描边，明确「这一块正在改」
+  '.md-code-wrap.is-editing .md-code': { borderColor: 'var(--ink-4)' },
   '.cm-content > .md-html-block': {
     margin: '0',
     padding: '12px 0',
-    boxSizing: 'border-box'
+    boxSizing: 'border-box',
+    cursor: 'text',
+    // CM6 的 .cm-content 是 white-space: break-spaces，会被用户 HTML 继承；
+    // 源码里 <div> 开头/结尾的换行于是变成两行可见空白，块比分屏阅读高出一截。
+    // 这里恢复浏览器正常的 HTML 空白折叠，两侧就一致了。
+    whiteSpace: 'normal'
   },
-  '.cm-content > .md-mermaid': {
+  '.cm-content > .md-mermaid, .cm-content > .cm-lp-mermaid-block, .cm-content > .cm-lp-math-wrap': {
     margin: '0',
     padding: '14px 0',
-    boxSizing: 'border-box'
+    boxSizing: 'border-box',
+    cursor: 'text'
   },
   '.cm-lp-table-scroll': { overflowX: 'auto' },
   // 悬停控件：默认透明，鼠标进表格或菜单打开时才显现。
@@ -212,8 +265,16 @@ const previewTheme = EditorView.theme({
     fontVariantNumeric: 'tabular-nums',
     paddingRight: '4px'
   },
-  // 空行：默认会按 1.85 行高留出一大块白，压成阅读模式的段间距
-  '.cm-lp-blank': { height: 'var(--md-gap)', lineHeight: '0', fontSize: '0', padding: '0' },
+  // 空行：默认会按 1.85 行高留出一大块白，压成阅读模式的段间距。
+  // 行高和字号不能直接设 0 —— CM6 的 .cm-cursor 高度跟着所在行的行高走，
+  // 行高为 0 时光标也是 0 高，空行上就看不见光标（表现为「前面有文字才看得到光标」）。
+  // 设成和 height 相同的 md-gap：行盒仍被 height 固定成段间距，光标却有约 15px 可见。
+  '.cm-lp-blank': {
+    height: 'var(--md-gap)',
+    lineHeight: 'var(--md-gap)',
+    fontSize: 'var(--md-gap)',
+    padding: '0'
+  },
   '.cm-lp-strike': { textDecoration: 'line-through', color: 'var(--ink-3)' },
   '.cm-lp-fnref': {
     color: 'var(--ink-2)',
@@ -269,9 +330,87 @@ const previewTheme = EditorView.theme({
     accentColor: 'var(--ink)',
     cursor: 'pointer'
   },
-  '.cm-lp-img': { maxWidth: '100%', borderRadius: '8px', margin: '0', padding: '6px 0', display: 'block', boxSizing: 'border-box' },
+  // 图片：单击在图片上方显示 Markdown 源码（不退回代码态），双击仍然放大。
+  // 独占一行的图片用 block 装饰替换，CM6 仍会在 widget 周围放一个文本节点占位；
+  // 把这一行的 line-height/font-size 压成 0，那个占位不占高度，图片上方就不会多出一行空白。
+  '.cm-lp-img-line': { lineHeight: '0', fontSize: '0' },
+  '.cm-lp-img-wrap': { position: 'relative', display: 'block', boxSizing: 'border-box' },
+  '.cm-lp-img': { maxWidth: '100%', borderRadius: '8px', margin: '0', display: 'block', boxSizing: 'border-box', cursor: 'pointer' },
+
+  // Mermaid / 公式 / 图片共用的源码条：默认隐藏，显示后由 view.requestMeasure() 重算高度。
+  // 背景、边框、字体只在这里写一次，三种块的外观完全一致。
+  '.cm-lp-src': { position: 'relative', margin: '0 0 8px', padding: '0' },
+  '.cm-lp-src[hidden]': { display: 'none' },
+  '.cm-lp-src-code': {
+    position: 'relative',
+    margin: '0',
+    padding: '12px 14px',
+    background: '#f7f8fa',
+    border: '1px solid var(--line)',
+    borderRadius: '8px',
+    color: 'var(--ink)',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '12.5px',
+    lineHeight: '1.7',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+    overflow: 'auto'
+  },
+  '.cm-lp-src.is-editing .cm-lp-src-code': { borderColor: 'var(--ink-4)' },
+  '.cm-lp-src code': { background: 'transparent', padding: '0', fontFamily: 'inherit', fontSize: 'inherit', color: 'inherit' },
+  // Mermaid / 公式组合块：上面是可选中的源码，下面是持续的渲染结果。
+  // 整块用 padding 撑开、不用 margin —— margin 不参与 CM6 的行高测量，会让下方光标错位。
+  '.cm-lp-mermaid-block': { boxSizing: 'border-box' },
+  '.cm-lp-math-wrap': { boxSizing: 'border-box' },
+  '.cm-lp-preview-panel': {
+    position: 'relative',
+    padding: '20px 14px 12px',
+    border: '1px solid var(--line)',
+    borderRadius: '8px',
+    background: 'var(--paper)'
+  },
+  // 类型标签放在源码块自己的顶部，只在源码展开时可见；图形区不再常驻一个标签。
+  '.cm-lp-src-head': { display: 'flex', justifyContent: 'flex-end', height: '18px', marginBottom: '4px' },
+  '.cm-lp-src-label': {
+    height: '18px',
+    padding: '0 8px',
+    border: '1px solid var(--line)',
+    borderRadius: '5px',
+    background: 'var(--hover)',
+    color: 'var(--ink-3)',
+    fontFamily: 'var(--font-sans)',
+    fontSize: '11px',
+    lineHeight: '16px',
+    cursor: 'pointer'
+  },
+  '.cm-lp-src-label:hover': { color: 'var(--ink)', borderColor: 'var(--ink-4)' },
+  // 悬停放大：只改 opacity，不做 pointerEvents 切换，避免鼠标快速移入时按钮还没命中就穿透
+  '.cm-lp-block-zoom': {
+    position: 'absolute',
+    top: '8px',
+    right: '8px',
+    zIndex: '3',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '24px',
+    height: '24px',
+    padding: '0',
+    border: '1px solid var(--line)',
+    borderRadius: '5px',
+    background: 'var(--paper)',
+    color: 'var(--ink-2)',
+    fontFamily: 'var(--font-sans)',
+    fontSize: '13px',
+    lineHeight: '1',
+    cursor: 'pointer',
+    opacity: '0',
+    transition: 'opacity 120ms ease'
+  },
+  '.cm-lp-mermaid-block:hover .cm-lp-block-zoom, .cm-lp-block-zoom:focus-visible': { opacity: '1' },
+  '.cm-lp-block-zoom:hover': { borderColor: 'var(--ink-3)', color: 'var(--ink)' },
   // Mermaid 图：宽度跟随内容区，过高时横向滚动
-  '.cm-lp-mermaid': { padding: '12px 0', overflowX: 'auto', textAlign: 'center' },
+  '.cm-lp-mermaid': { padding: '0', overflowX: 'auto', textAlign: 'center' },
   '.cm-lp-mermaid svg': { maxWidth: '100%', height: 'auto' },
   '.cm-lp-mermaid-loading': { color: 'var(--ink-4)', fontSize: '12px', fontFamily: 'var(--font-sans)' },
   '.cm-lp-mermaid-error': {
@@ -342,7 +481,7 @@ const previewTheme = EditorView.theme({
     verticalAlign: '1px'
   },
   // 公式
-  '.cm-lp-math-block': { display: 'block', padding: '10px 0', overflowX: 'auto', overflowY: 'hidden' },
+  '.cm-lp-math-block': { display: 'block', padding: '0', overflowX: 'auto', overflowY: 'hidden', cursor: 'pointer' },
   '.cm-lp-math-error': { color: 'var(--ink-3)', fontFamily: 'var(--font-mono)' },
   // 代码块右上角的复制按钮：默认淡出，悬停整块时出现
   '.cm-lp-fm-hidden': { height: '0', lineHeight: '0', fontSize: '0', padding: '0', margin: '0', overflow: 'hidden' },
@@ -381,6 +520,12 @@ class CheckboxWidget extends WidgetType {
     input.type = 'checkbox'
     input.className = 'cm-lp-check'
     input.checked = this.checked
+    // 鼠标事件绝不能进编辑器：CM6 会把光标落进 [ ] 的语法区间，装饰层 touches()
+    // 一命中就撤掉本 widget、露出源码（表现为「点勾选框变成代码」），input 随即被
+    // 重建，change 事件也丢在半路——任务状态自然不会切换。
+    const shield = (e: Event) => e.stopPropagation()
+    input.addEventListener('mousedown', shield)
+    input.addEventListener('click', shield)
     input.addEventListener('change', () => {
       view.dispatch({
         changes: { from: this.from, to: this.to, insert: this.checked ? '[ ]' : '[x]' }
@@ -401,37 +546,130 @@ class ImageWidget extends WidgetType {
     readonly src: string,
     readonly alt: string,
     readonly width: number | undefined,
+    /** 图片在源码里的原文，例如 `![picsum](https://picsum.photos/300/200)` */
+    readonly source: string,
+    /** 图片语法在文档里的范围，编辑完源码条写回时用 */
+    readonly from: number,
+    readonly to: number,
+    /** 源码条是否展开（提交写回后 widget 会重建，靠它保持展开态） */
+    readonly sourceOpen: boolean,
     readonly zoom: (src: string, alt: string) => void
   ) {
     super()
   }
 
   eq(other: ImageWidget): boolean {
-    return other.src === this.src && other.alt === this.alt && other.width === this.width
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.width === this.width &&
+      other.source === this.source &&
+      other.sourceOpen === this.sourceOpen
+    )
   }
 
-  /** 单击仍然交给编辑器把光标放进语法里；双击才放大，避免两种意图互相抢 */
-  toDOM(): HTMLElement {
+  /**
+   * 单击在图片上方浮出可编辑的源码条，不再把光标放进语法里退回代码态。
+   * 双击仍然放大；用短延时区分两者，避免双击时源码条闪一下。
+   * 源码条、编辑框、点击块外收起都和 Mermaid / 公式共用同一套实现。
+   */
+  toDOM(view: EditorView): HTMLElement {
+    const wrap = document.createElement('div')
+    wrap.className = 'cm-lp-img-wrap'
+    const { panel: source, code } = createSourcePanel(this.source)
+    source.hidden = !this.sourceOpen
+
     const img = document.createElement('img')
     img.src = this.src
     img.alt = this.alt
     img.className = 'cm-lp-img'
-    // 不用 loading="lazy"：widget 只在视口附近才存在，懒加载反而会让图片一直停在未加载状态
+    img.title = '单击查看 / 编辑 Markdown 源码 · 双击放大'
+    img.draggable = false
     img.loading = 'eager'
     if (this.width) {
       img.setAttribute('width', String(this.width))
       img.style.width = `${this.width}px`
       img.style.maxWidth = '100%'
     }
+
+    const entry: ActiveSourceBlock = {
+      root: wrap,
+      close: () => {
+        commitSourceEdit(false)
+        source.hidden = true
+        openSourceFrom = null
+        deactivateSourceBlock(entry)
+        view.requestMeasure()
+      }
+    }
+
+    const reveal = (caret: number): void => {
+      activateSourceBlock(entry)
+      source.hidden = false
+      openSourceFrom = this.from
+      openSourceEditor({
+        view,
+        source,
+        code,
+        from: this.from,
+        codeFrom: this.from,
+        codeTo: this.to,
+        original: this.source,
+        caret
+      })
+      view.requestMeasure()
+    }
+
+    // 拦截整个 wrap，而不只是 img：CM6 在 widget 周围放的文本节点占位也要挡住，
+    // 否则点图片最前面那个位置会把光标放进语法范围、装饰被撤销，图片变回代码。
+    wrap.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.defaultPrevented) return
+      if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault()
+      e.stopPropagation()
+    })
+    wrap.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault()
+    })
+
+    // 点源码任意位置：把光标落到对应字符上
+    source.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      const raw = posFromClick(e, code, this.from)
+      const caret = Math.max(0, Math.min(raw - this.from, this.source.length))
+      reveal(caret)
+    })
+
+    let revealTimer: ReturnType<typeof setTimeout> | null = null
+    img.addEventListener('click', (e) => {
+      e.preventDefault()
+      if (revealTimer !== null) clearTimeout(revealTimer)
+      revealTimer = setTimeout(() => {
+        revealTimer = null
+        if (wrap.isConnected) reveal(this.source.length)
+      }, 180)
+    })
     img.addEventListener('dblclick', (e) => {
       e.preventDefault()
+      if (revealTimer !== null) {
+        clearTimeout(revealTimer)
+        revealTimer = null
+      }
       this.zoom(this.src, this.alt)
     })
-    return img
+
+    wrap.append(source, img)
+    return wrap
+  }
+
+  destroy(dom: HTMLElement): void {
+    if (sourceEditor && dom.contains(sourceEditor.area)) closeSourceEditor()
   }
 
   ignoreEvent(): boolean {
-    return false
+    return true
   }
 }
 
@@ -516,9 +754,454 @@ function rewriteInlineImgSrc(tag: string, baseDir: string): string {
   )
 }
 
+/**
+ * 整块渲染的组件（代码块 / HTML 块 / Mermaid / 公式块）点一下就回到源码。
+ *
+ * 这些块是 Decoration.replace 把源码整段替换掉的，而 CM6 的 WidgetType.ignoreEvent()
+ * 默认返回 true —— 编辑器根本不处理落在 widget 上的鼠标事件，于是点击既不移动光标，
+ * 也不会让选区碰到这个块，块永远停在渲染态、鼠标改不了（键盘方向键能挪进去，所以以前没暴露）。
+ * 这里自己把光标 dispatch 进去：选区一碰到块，装饰层就不再替换它，源码随即显形。
+ *
+ * 参数 getPos：按点击坐标算出落点，返回 null 表示这次点击不归它管。
+ * 参数 except：内部控件（比如代码块的复制按钮）的选择器，点在它上面不算「点块」。
+ */
+function revealOnClick(
+  el: HTMLElement,
+  view: EditorView,
+  getPos: (event: MouseEvent) => number | null,
+  except = ''
+): void {
+  el.addEventListener('mousedown', (event) => {
+    // 只认左键：右键要留给系统菜单
+    if (event.button !== 0) return
+    const target = event.target as HTMLElement | null
+    if (except && target?.closest(except)) return
+    const raw = getPos(event)
+    if (raw === null) return
+    event.preventDefault()
+    // 夹到文档范围内：越界的位置会让 dispatch 抛 RangeError，整个编辑器就废了
+    const pos = Math.max(0, Math.min(raw, view.state.doc.length))
+    view.dispatch({ selection: { anchor: pos } })
+    view.focus()
+  })
+}
+
+/**
+ * 把点击坐标换算成源码位置（代码块用）。
+ *
+ * 高亮后的 `<code>` 文本内容与源码逐字一致（hljs 只插标签、不改字符），
+ * 所以「点在渲染文本里的第几个字符」直接加上正文起点就是源码位置。
+ * 拿不到精确位置（点在留白、浏览器不支持）就退回正文起点，绝不返回越界值。
+ *
+ * 参数 el：渲染容器；参数 base：容器文本第 0 个字符在文档里的位置。
+ */
+function posFromClick(event: MouseEvent, el: HTMLElement, base: number): number {
+  const probe = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+    // 用 globalThis.Range：本文件里的 Range 是 @codemirror/state 的泛型，会遮住 DOM 的同名类型
+    caretRangeFromPoint?: (x: number, y: number) => globalThis.Range | null
+  }
+  let node: Node | null = null
+  let offset = 0
+  const caret = probe.caretPositionFromPoint?.(event.clientX, event.clientY)
+  if (caret) {
+    node = caret.offsetNode
+    offset = caret.offset
+  } else {
+    const range = probe.caretRangeFromPoint?.(event.clientX, event.clientY)
+    if (range) {
+      node = range.startContainer
+      offset = range.startOffset
+    }
+  }
+  if (!node || (node !== el && !el.contains(node))) return base
+
+  // 累加前面所有文本节点的长度，得到相对容器开头的字符偏移
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  let total = 0
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    if (text === node) return base + total + offset
+    total += (text.textContent ?? '').length
+  }
+  return base
+}
+
+/** 把源码重新渲染进 `<code>`：能高亮就高亮，不认识的语言退回纯文本 */
+function renderCodeInto(code: HTMLElement, text: string, lang: string): void {
+  const html = highlightCode(text, lang)
+  if (html) {
+    code.className = `hljs language-${lang || 'text'}`
+    code.innerHTML = html
+  } else {
+    code.className = ''
+    code.textContent = text
+  }
+}
+
+/** 当前打开的代码块编辑框：同一时刻只会有一个，和单元格编辑框一样放模块级 */
+let codeEditor: {
+  area: HTMLTextAreaElement
+  wrap: HTMLElement
+  code: HTMLElement
+  view: EditorView
+  codeFrom: number
+  original: string
+  lang: string
+} | null = null
+
+function closeCodeEditor(): void {
+  if (!codeEditor) return
+  const { area, wrap } = codeEditor
+  // 先清状态再移除：移除输入框可能触发 blur，不清就会重复提交一次
+  codeEditor = null
+  area.remove()
+  wrap.classList.remove('is-editing')
+}
+
+/**
+ * 提交编辑框内容并写回源码。
+ * 只替换代码正文那一段（围栏行和闭合围栏不动），所以 ``` 和语言标识都还在原位。
+ */
+function commitCodeEdit(): void {
+  if (!codeEditor) return
+  const { area, code, view, codeFrom, original, lang } = codeEditor
+  // 编辑期间文档被别处改过（组件已重建），这一段的位置不再可靠，宁可丢弃也不能写错地方
+  if (!area.isConnected) {
+    closeCodeEditor()
+    return
+  }
+  const value = area.value
+  closeCodeEditor()
+  if (value === original) {
+    // 内容没变（只是点了一下又走了）：把渲染结果按原文重建，清掉打字留下的半截高亮
+    renderCodeInto(code, original, lang)
+    return
+  }
+  view.dispatch({ changes: { from: codeFrom, to: codeFrom + original.length, insert: value } })
+}
+
+/** 在输入框光标处插入文本（Tab 缩进用），并让光标停在插入内容之后 */
+function insertAtCaret(area: HTMLTextAreaElement, text: string): void {
+  const start = area.selectionStart
+  const end = area.selectionEnd
+  area.setRangeText(text, start, end, 'end')
+  // setRangeText 不触发 input，手动补一个，让高亮跟着更新
+  area.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+/**
+ * 在渲染态的代码块上打开就地编辑框。
+ *
+ * 为什么不是「点一下退回源码」：那样 ``` 围栏、高亮、灰底、圆角全没了，
+ * 跟「实时预览」的预期相反。这里改成盖一层透明 textarea：
+ * 输入框里的字是透明的（color: transparent），只有光标可见，用户看到的始终是下面
+ * `<code>` 的高亮结果；每次输入就把新内容重新高亮写回 `<code>`，所以边打字边保持着色，
+ * 块的外观一点不变。编辑期间不碰文档（每敲一个字 dispatch 会让组件重建、焦点丢失），
+ * 内容在失焦 / Ctrl+Enter 时一次写回，Esc 直接丢弃。
+ *
+ * 参数 view：编辑器视图；wrap：块的根节点；code：被高亮的 `<code>`；
+ * 参数 codeFrom：代码正文第一个字符在文档里的位置；source：当前正文；
+ * 参数 lang：语言标识；caret：初始光标落在正文里的第几个字符。
+ */
+function openCodeEditor(
+  view: EditorView,
+  wrap: HTMLElement,
+  code: HTMLElement,
+  codeFrom: number,
+  source: string,
+  lang: string,
+  caret: number
+): void {
+  if (codeEditor?.code === code) return
+  closeCodeEditor()
+
+  const area = document.createElement('textarea')
+  area.className = 'md-code-edit'
+  area.value = source
+  area.spellcheck = false
+  area.setAttribute('autocapitalize', 'off')
+  area.setAttribute('autocorrect', 'off')
+
+  wrap.classList.add('is-editing')
+  // 挂在 <pre> 里：pre 是 position: relative，输入框 inset:0 正好贴住它的内边距盒，
+  // 配上同样的 padding 和等宽字体，textarea 里的字符和下面高亮的字符逐个重合
+  code.parentElement?.append(area)
+  codeEditor = { area, wrap, code, view, codeFrom, original: source, lang }
+
+  area.addEventListener('input', () => {
+    renderCodeInto(code, area.value, lang)
+  })
+
+  area.addEventListener('keydown', (e) => {
+    // 输入法正在组字时 Enter / Esc 属于候选词操作，不能当成提交或取消
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      // 取消：文档没被改过，把渲染结果按原文重建，块回到原样
+      const keep = { code, original: source, lang }
+      closeCodeEditor()
+      renderCodeInto(keep.code, keep.original, keep.lang)
+      view.focus()
+      return
+    }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      e.stopPropagation()
+      commitCodeEdit()
+      view.focus()
+      return
+    }
+    if (e.key === 'Tab') {
+      // 代码块里 Tab 就是缩进，不能让它把焦点移走
+      e.preventDefault()
+      e.stopPropagation()
+      insertAtCaret(area, '  ')
+      return
+    }
+    // 其余按键别再冒泡：编辑器的 keymap 会抢 Tab、/、Ctrl+B 这类输入
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation()
+  })
+
+  area.addEventListener('blur', () => {
+    // 输入框被移除时也会走 blur，用状态判断挡掉二次提交
+    if (codeEditor?.area !== area) return
+    commitCodeEdit()
+  })
+
+  area.focus()
+  const pos = Math.max(0, Math.min(caret, source.length))
+  area.setSelectionRange(pos, pos)
+}
+
+/**
+ * 当前展开源码的块起点。提交编辑后 widget 会重建，
+ * 靠它把「源码可见」这个 UI 状态带到新实例上；文档在别处改动时位置自然失效。
+ */
+let openSourceFrom: number | null = null
+
+/** 一个展开了源码的块：root 用来判断点击是否在块内，close 负责提交并收起 */
+interface ActiveSourceBlock {
+  root: HTMLElement
+  close: () => void
+}
+
+let activeSourceBlock: ActiveSourceBlock | null = null
+
+function activateSourceBlock(entry: ActiveSourceBlock): void {
+  if (activeSourceBlock === entry) return
+  // 打开新块的源码时，旧块先收起；有未提交的编辑会一起写回
+  activeSourceBlock?.close()
+  activeSourceBlock = entry
+}
+
+function deactivateSourceBlock(entry?: ActiveSourceBlock): void {
+  if (!entry || activeSourceBlock === entry) activeSourceBlock = null
+}
+
+/**
+ * 统一收起规则：点到当前源码块以外的地方就收起。
+ * 用 capture 阶段，抢在 CodeMirror 处理 mousedown / focusin 之前完成提交与收起。
+ */
+document.addEventListener(
+  'mousedown',
+  (event) => {
+    const active = activeSourceBlock
+    if (!active) return
+    const target = event.target
+    if (target instanceof Node && active.root.contains(target)) return
+    active.close()
+  },
+  true
+)
+
+document.addEventListener(
+  'focusin',
+  (event) => {
+    const active = activeSourceBlock
+    if (!active) return
+    const target = event.target
+    if (target instanceof Node && active.root.contains(target)) return
+    active.close()
+  },
+  true
+)
+
+/** Mermaid / 公式 / 图片共用的源码编辑框 */
+interface BlockSourceEditor {
+  area: HTMLTextAreaElement
+  source: HTMLElement
+  code: HTMLElement
+  view: EditorView
+  from: number
+  codeFrom: number
+  codeTo: number
+  original: string
+  preview?: (text: string) => void
+  timer: ReturnType<typeof setTimeout> | null
+}
+
+let sourceEditor: BlockSourceEditor | null = null
+
+/** 三种块共用的源码条 DOM：隐藏时不占高度，显示时和阅读态代码块同款灰底 */
+function createSourcePanel(sourceText: string): { panel: HTMLElement; code: HTMLElement } {
+  const panel = document.createElement('div')
+  panel.className = 'cm-lp-src'
+  panel.hidden = true
+  const pre = document.createElement('pre')
+  pre.className = 'cm-lp-src-code'
+  const code = document.createElement('code')
+  renderCodeInto(code, sourceText, '')
+  pre.append(code)
+  panel.append(pre)
+  return { panel, code }
+}
+
+/** 源码条右上角的类型标签：只在源码展开时随源码一起出现 */
+function createSourceLabel(source: HTMLElement, text: string): HTMLButtonElement {
+  const head = document.createElement('div')
+  head.className = 'cm-lp-src-head'
+  const label = document.createElement('button')
+  label.type = 'button'
+  label.className = 'cm-lp-src-label'
+  label.textContent = text
+  label.title = '收起源码'
+  // 标签的 mousedown 不冒泡：否则源码条会抢先把光标放进编辑框
+  label.addEventListener('mousedown', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+  })
+  head.append(label)
+  source.prepend(head)
+  return label
+}
+
+function closeSourceEditor(): void {
+  if (!sourceEditor) return
+  const { area, source, timer } = sourceEditor
+  // 先清状态再移除：移除输入框会触发 blur，不清就会重复提交一次
+  sourceEditor = null
+  if (timer !== null) clearTimeout(timer)
+  area.remove()
+  source.classList.remove('is-editing')
+}
+
+/**
+ * 写回源码。只替换正文区间（围栏行 / $$ 行 / 图片边界之外的文字都不动），
+ * 打字过程中不 dispatch，避免 widget 被反复重建。
+ */
+function commitSourceEdit(keepOpen = true): void {
+  if (!sourceEditor) return
+  const { area, code, view, from, codeFrom, codeTo, original } = sourceEditor
+  if (!area.isConnected) {
+    closeSourceEditor()
+    return
+  }
+  const value = area.value
+  closeSourceEditor()
+  openSourceFrom = keepOpen ? from : null
+  if (!value.trim() || value === original) {
+    renderCodeInto(code, original, '')
+    return
+  }
+  // 编辑期间文档在别处改过，位置对不上就放弃，绝不写错地方
+  if (view.state.doc.sliceString(codeFrom, codeTo) !== original) return
+  view.dispatch({ changes: { from: codeFrom, to: codeTo, insert: value } })
+}
+
+/** Esc：恢复原文和渲染结果，但源码条保持展开、输入框保持焦点 */
+function cancelSourceEdit(): void {
+  if (!sourceEditor) return
+  const { area, code, original, preview } = sourceEditor
+  area.value = original
+  renderCodeInto(code, original, '')
+  preview?.(original)
+  area.setSelectionRange(0, 0)
+}
+
+interface OpenSourceEditorOptions {
+  view: EditorView
+  source: HTMLElement
+  code: HTMLElement
+  from: number
+  codeFrom: number
+  codeTo: number
+  original: string
+  caret: number
+  preview?: (text: string) => void
+}
+
+function openSourceEditor(opts: OpenSourceEditorOptions): void {
+  const { view, source, code, from, codeFrom, codeTo, original, caret, preview } = opts
+  if (sourceEditor?.code === code) {
+    sourceEditor.area.focus()
+    return
+  }
+  closeSourceEditor()
+
+  const area = document.createElement('textarea')
+  area.className = 'md-code-edit'
+  area.value = original
+  area.spellcheck = false
+  area.setAttribute('autocapitalize', 'off')
+  area.setAttribute('autocorrect', 'off')
+
+  source.classList.add('is-editing')
+  code.parentElement?.append(area)
+  sourceEditor = { area, source, code, view, from, codeFrom, codeTo, original, preview, timer: null }
+
+  area.addEventListener('input', () => {
+    renderCodeInto(code, area.value, '')
+    const current = sourceEditor
+    if (!current || current.code !== code) return
+    if (current.timer !== null) clearTimeout(current.timer)
+    current.timer = setTimeout(() => {
+      current.timer = null
+      current.preview?.(area.value)
+    }, 220)
+  })
+
+  area.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      cancelSourceEdit()
+      return
+    }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault()
+      e.stopPropagation()
+      commitSourceEdit()
+      return
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      e.stopPropagation()
+      insertAtCaret(area, '  ')
+      return
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation()
+  })
+
+  area.addEventListener('blur', () => {
+    // 点到块外时全局 capture 已经收起；这里兜住窗口失焦等没有 mousedown 的情况
+    if (sourceEditor?.area !== area) return
+    activeSourceBlock?.close()
+  })
+
+  area.focus()
+  const pos = Math.max(0, Math.min(caret, original.length))
+  area.setSelectionRange(pos, pos)
+}
+
 /** 代码围栏：整块渲染成灰底代码块，能高亮就高亮，右上角带复制 */
 class CodeBlockWidget extends WidgetType {
   constructor(
+    /** 围栏块在文档里的起点（含 ``` 那一行） */
+    readonly from: number,
+    /** 代码正文第一个字符在文档里的位置：光标兜底落点 */
+    readonly codeFrom: number,
     readonly code: string,
     readonly lang: string,
     readonly html: string
@@ -527,10 +1210,16 @@ class CodeBlockWidget extends WidgetType {
   }
 
   eq(other: CodeBlockWidget): boolean {
-    return other.code === this.code && other.lang === this.lang
+    // from 也参与比较：块整体移动后必须重建 DOM，否则 mousedown 里捕获的旧位置会把光标甩到别处
+    return (
+      other.from === this.from &&
+      other.codeFrom === this.codeFrom &&
+      other.code === this.code &&
+      other.lang === this.lang
+    )
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     // 输出与分屏阅读完全相同的 class，样式见 styles/markdown-blocks.css
     const wrapper = document.createElement('div')
     wrapper.className = 'md-code-wrap'
@@ -539,9 +1228,15 @@ class CodeBlockWidget extends WidgetType {
     copy.type = 'button'
     copy.className = 'md-copy'
     copy.textContent = '复制'
-    copy.addEventListener('mousedown', (e) => e.preventDefault())
+    copy.addEventListener('mousedown', (e) => {
+      // 别让事件冒到编辑器：它会 view.focus()，把正在编辑的输入框顶掉（等于强制提交）
+      e.preventDefault()
+      e.stopPropagation()
+    })
     copy.addEventListener('click', () => {
-      void navigator.clipboard.writeText(this.code)
+      // 正在就地编辑时复制的是编辑框里的内容，不是 widget 上那份已经过期的快照
+      const live = codeEditor?.code === code ? codeEditor.area.value : this.code
+      void navigator.clipboard.writeText(live)
       copy.textContent = '已复制'
       setTimeout(() => {
         copy.textContent = '复制'
@@ -560,25 +1255,156 @@ class CodeBlockWidget extends WidgetType {
 
     pre.append(code)
     wrapper.append(copy, pre)
+
+    wrapper.addEventListener('mousedown', (event) => {
+      // 只认左键：右键要留给系统菜单
+      if (event.button !== 0) return
+      const target = event.target as HTMLElement | null
+      // 复制按钮、正在编辑的输入框：交给它们自己处理（输入框还要靠原生行为定位光标）
+      if (target?.closest('.md-copy, .md-code-edit')) return
+
+      // 必须挡住冒泡：编辑器的 mousedown 处理器会 view.focus()，
+      // 那一下会把刚聚焦的输入框顶掉、blur 立刻提交并关掉编辑框
+      event.preventDefault()
+      event.stopPropagation()
+
+      // 按住 Alt / Ctrl 点：退回「显示源码」，改语言标识这类操作还得看得到围栏行
+      if (event.altKey || event.ctrlKey || event.metaKey) {
+        const raw = posFromClick(event, code, this.codeFrom)
+        const pos = Math.max(0, Math.min(raw, view.state.doc.length))
+        view.dispatch({ selection: { anchor: pos } })
+        view.focus()
+        return
+      }
+
+      // 普通点击：块保持渲染态，只在上面开一层透明输入框，光标落在点到的那个字上
+      const raw = posFromClick(event, code, this.codeFrom)
+      const caret = Math.max(0, Math.min(raw - this.codeFrom, this.code.length))
+      openCodeEditor(view, wrapper, code, this.codeFrom, this.code, this.lang, caret)
+    })
+
     return wrapper
   }
 }
 
 /** 块级公式 $$…$$：整块交给 KaTeX，超宽时横向滚动 */
+/**
+ * 块级公式 $$…$$：和 Mermaid 一样保持「源码 + 渲染结果」组合态。
+ * 点击公式只展开上方源码，不再把光标 dispatch 进 $$ 范围导致整块退回代码。
+ */
 class MathBlockWidget extends WidgetType {
-  constructor(readonly html: string) {
+  constructor(
+    readonly from: number,
+    readonly codeFrom: number,
+    readonly codeTo: number,
+    readonly source: string,
+    readonly html: string,
+    readonly sourceOpen: boolean
+  ) {
     super()
   }
 
   eq(other: MathBlockWidget): boolean {
-    return other.html === this.html
+    return (
+      other.from === this.from &&
+      other.codeFrom === this.codeFrom &&
+      other.codeTo === this.codeTo &&
+      other.source === this.source &&
+      other.html === this.html &&
+      other.sourceOpen === this.sourceOpen
+    )
   }
 
-  toDOM(): HTMLElement {
-    const div = document.createElement('div')
-    div.className = 'cm-lp-math-block'
-    div.innerHTML = this.html
-    return div
+  toDOM(view: EditorView): HTMLElement {
+    const root = document.createElement('div')
+    root.className = 'cm-lp-math-wrap'
+    const { panel: source, code } = createSourcePanel(this.source)
+    source.hidden = !this.sourceOpen
+    const label = createSourceLabel(source, 'math')
+
+    const panel = document.createElement('div')
+    panel.className = 'cm-lp-preview-panel'
+    const rendered = document.createElement('div')
+    rendered.className = 'cm-lp-math-block'
+    rendered.innerHTML = this.html
+    panel.append(rendered)
+    root.append(source, panel)
+
+    // 输入源码时延迟重排公式；renderMath 自带 KaTeX 缓存，重复调用成本很低
+    const paint = (text: string): void => {
+      if (!rendered.isConnected) return
+      rendered.innerHTML = renderMath(text, true)
+      view.requestMeasure()
+    }
+
+    const entry: ActiveSourceBlock = {
+      root,
+      close: () => {
+        commitSourceEdit(false)
+        source.hidden = true
+        openSourceFrom = null
+        deactivateSourceBlock(entry)
+        view.requestMeasure()
+      }
+    }
+
+    const reveal = (caret: number): void => {
+      activateSourceBlock(entry)
+      source.hidden = false
+      openSourceFrom = this.from
+      openSourceEditor({
+        view,
+        source,
+        code,
+        from: this.from,
+        codeFrom: this.codeFrom,
+        codeTo: this.codeTo,
+        original: this.source,
+        caret,
+        preview: paint
+      })
+      view.requestMeasure()
+    }
+
+    const shield = (e: Event): void => {
+      if (e.target instanceof HTMLTextAreaElement) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    // 整块拦截：点在 widget 边缘 / 零宽占位上时也不能让 CM6 把光标放进 $$ 范围
+    root.addEventListener('mousedown', shield)
+    root.addEventListener('click', shield)
+    source.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target instanceof HTMLTextAreaElement) return
+      e.preventDefault()
+      e.stopPropagation()
+      const raw = posFromClick(e, code, this.codeFrom)
+      const caret = Math.max(0, Math.min(raw - this.codeFrom, this.source.length))
+      reveal(caret)
+    })
+    rendered.addEventListener('click', (e) => {
+      shield(e)
+      reveal(this.source.length)
+    })
+    label.addEventListener('click', (e) => {
+      shield(e)
+      commitSourceEdit(false)
+      source.hidden = true
+      openSourceFrom = null
+      deactivateSourceBlock(entry)
+      view.requestMeasure()
+    })
+
+    return root
+  }
+
+  destroy(dom: HTMLElement): void {
+    if (sourceEditor && dom.contains(sourceEditor.area)) closeSourceEditor()
+  }
+
+  ignoreEvent(event: Event): boolean {
+    const target = event.target
+    return target instanceof HTMLElement && !!target.closest('.cm-lp-math-wrap')
   }
 }
 
@@ -631,45 +1457,176 @@ class CalloutBadgeWidget extends WidgetType {
   }
 }
 
-/** Mermaid 图：先占位，渲染完成后把 SVG 塞进去 */
+/**
+ * Mermaid 组合块：图形始终保留，点图形才在上方展开可编辑源码。
+ *
+ * 以前整块只有 SVG，点一下就把光标 dispatch 进围栏范围，装饰随即撤销、
+ * 图形变回代码。这里把所有鼠标交互都挡在 widget 内，源码编辑走透明 textarea，
+ * 只有失焦 / Ctrl+Enter 才写回 Markdown，所以打字过程中图形不会消失。
+ */
 class MermaidWidget extends WidgetType {
-  constructor(readonly source: string) {
+  constructor(
+    readonly from: number,
+    readonly codeFrom: number,
+    readonly codeTo: number,
+    readonly source: string,
+    readonly sourceOpen: boolean,
+    readonly zoom: (svg: string) => void
+  ) {
     super()
   }
 
   eq(other: MermaidWidget): boolean {
-    return other.source === this.source
+    return (
+      other.from === this.from &&
+      other.codeFrom === this.codeFrom &&
+      other.codeTo === this.codeTo &&
+      other.source === this.source &&
+      other.sourceOpen === this.sourceOpen
+    )
   }
 
-  toDOM(): HTMLElement {
-    const wrap = document.createElement('div')
-    wrap.className = 'cm-lp-mermaid'
-    wrap.textContent = '正在渲染图表…'
-    wrap.classList.add('cm-lp-mermaid-loading')
-    void renderMermaid(this.source).then((svg) => {
-      // 用户可能已经把光标移进来、widget 被销毁了
-      if (!wrap.isConnected) return
-      wrap.classList.remove('cm-lp-mermaid-loading')
-      wrap.innerHTML = svg
+  toDOM(view: EditorView): HTMLElement {
+    const root = document.createElement('div')
+    root.className = 'cm-lp-mermaid-block'
+    root.dataset.from = String(this.from)
+
+    const { panel: source, code } = createSourcePanel(this.source)
+    source.hidden = !this.sourceOpen
+    const label = createSourceLabel(source, 'mermaid')
+
+    const panel = document.createElement('div')
+    panel.className = 'cm-lp-preview-panel'
+    const zoomButton = document.createElement('button')
+    zoomButton.type = 'button'
+    zoomButton.className = 'cm-lp-block-zoom'
+    zoomButton.title = '放大查看图表'
+    zoomButton.innerHTML =
+      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="M15.5 15.5 21 21"></path><path d="M10.5 7.5v6M7.5 10.5h6"></path></svg>'
+    const diagram = document.createElement('div')
+    diagram.className = 'cm-lp-mermaid cm-lp-mermaid-loading'
+    diagram.textContent = '正在渲染图表…'
+    panel.append(zoomButton, diagram)
+    root.append(source, panel)
+
+    // 异步渲染带序号：输入过程中连续重画时，旧结果不能盖掉新结果
+    const renderState = { seq: 0 }
+    let latestSvg = ''
+    const paint = (text: string): void => {
+      const seq = ++renderState.seq
+      void renderMermaid(text).then((svg) => {
+        if (!diagram.isConnected || renderState.seq !== seq) return
+        latestSvg = svg
+        diagram.classList.remove('cm-lp-mermaid-loading')
+        diagram.innerHTML = svg
+        view.requestMeasure()
+      })
+    }
+    paint(this.source)
+
+    const entry: ActiveSourceBlock = {
+      root,
+      close: () => {
+        commitSourceEdit(false)
+        source.hidden = true
+        openSourceFrom = null
+        deactivateSourceBlock(entry)
+        view.requestMeasure()
+      }
+    }
+
+    /** 展开源码并就地编辑；caret 是源码正文里的字符偏移 */
+    const reveal = (caret: number): void => {
+      activateSourceBlock(entry)
+      source.hidden = false
+      openSourceFrom = this.from
+      openSourceEditor({
+        view,
+        source,
+        code,
+        from: this.from,
+        codeFrom: this.codeFrom,
+        codeTo: this.codeTo,
+        original: this.source,
+        caret,
+        preview: paint
+      })
+      view.requestMeasure()
+    }
+
+    const shield = (e: Event): void => {
+      if (e.target instanceof HTMLTextAreaElement) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    // 整块拦截：点 widget 最前面 / 边缘的零宽占位时也不让 CM6 把光标放进围栏范围
+    root.addEventListener('mousedown', shield)
+    root.addEventListener('click', shield)
+
+    source.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target instanceof HTMLTextAreaElement) return
+      e.preventDefault()
+      e.stopPropagation()
+      const raw = posFromClick(e, code, this.codeFrom)
+      const caret = Math.max(0, Math.min(raw - this.codeFrom, this.source.length))
+      reveal(caret)
     })
-    return wrap
+    diagram.addEventListener('click', (e) => {
+      shield(e)
+      reveal(this.source.length)
+    })
+    label.addEventListener('click', (e) => {
+      shield(e)
+      // 标签只随源码出现，所以这里的点击就是收起
+      commitSourceEdit(false)
+      source.hidden = true
+      openSourceFrom = null
+      deactivateSourceBlock(entry)
+      view.requestMeasure()
+    })
+    zoomButton.addEventListener('mousedown', shield)
+    zoomButton.addEventListener('click', (e) => {
+      shield(e)
+      // 输入过程中源码还没重画完时，用最后一次成功渲染的结果；没有则现渲染
+      if (latestSvg) {
+        this.zoom(latestSvg)
+      } else {
+        void renderMermaid(this.source).then((svg) => this.zoom(svg))
+      }
+    })
+
+    return root
+  }
+
+  destroy(dom: HTMLElement): void {
+    if (sourceEditor && dom.contains(sourceEditor.area)) closeSourceEditor()
+  }
+
+  ignoreEvent(event: Event): boolean {
+    const target = event.target
+    return target instanceof HTMLElement && !!target.closest('.cm-lp-mermaid-block')
   }
 }
 
 /** HTML 块：`<div>…</div>` 之类的整块 HTML 直接按浏览器语义渲染 */
 class HtmlBlockWidget extends WidgetType {
-  constructor(readonly html: string) {
+  constructor(
+    readonly from: number,
+    readonly html: string
+  ) {
     super()
   }
 
   eq(other: HtmlBlockWidget): boolean {
-    return other.html === this.html
+    return other.from === this.from && other.html === this.html
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'md-html-block'
     wrap.innerHTML = this.html
+    // 顺带挡住块里的 <a>：应用窗口里点链接会把整个界面导航走
+    revealOnClick(wrap, view, () => this.from)
     return wrap
   }
 }
@@ -1129,12 +2086,18 @@ function commitCellEdit(
 
 /** 等新 DOM 挂上后再打开目标格子：dispatch 之后组件是重建的，旧引用已经失效 */
 function focusCell(view: EditorView, tableFrom: number, row: number, col: number): void {
-  requestAnimationFrame(() => {
+  const open = (): boolean => {
     const cell = view.dom.querySelector<HTMLElement>(
       `.cm-lp-table[data-from="${tableFrom}"] [data-cell="${row}:${col}"]`
     )
     if (cell) openCellEditor(view, tableFrom, cell, row, col)
-  })
+    return !!cell
+  }
+  // 正常情况下一帧内新 DOM 就位；但 rAF 在窗口不可见 / 被系统节流时根本不触发
+  // （最小化到托盘、被全屏应用盖住都会这样），那样 Tab 换格就再也没有下文。
+  // 补一个定时器兜底，谁先找到格子谁生效（openCellEditor 对同一格是幂等的）。
+  requestAnimationFrame(open)
+  setTimeout(open, 30)
 }
 
 /**
@@ -1297,6 +2260,15 @@ class TableWidget extends WidgetType {
     let targetRow = 0
     let targetCol = 0
     let targetCell: HTMLElement | null = null
+    /**
+     * 目标是否已被「点选」锁住。
+     *
+     * 悬停只能在没有点选时兜底：一旦点过某一格，目标就固定在这一格上。
+     * 否则鼠标从格子移向右上角「⋯」的途中会掠过一串格子（按钮正对着表头那一行），
+     * 目标被改写成按钮旁边那一格；落在表头时 `row >= 2` 不成立，
+     * 菜单里的行操作全部置灰，看起来就是「点了 ⋯ 却改错了格 / 操作失败」。
+     */
+    let pinned = false
 
     /**
      * 控件按钮统一初始化。
@@ -1390,10 +2362,11 @@ class TableWidget extends WidgetType {
 
     wrap.append(more, addCol, addRow, menu)
 
-    // 记录悬停目标：只更新不清空，鼠标移向按钮时目标保持不变
+    // 记录悬停目标：只更新不清空，鼠标移向按钮时目标保持不变。
+    // 点选过的格子（pinned）不再被悬停改写 —— 见 pinned 的说明
     wrap.addEventListener('mousemove', (e) => {
       // 菜单打开时冻结目标：菜单项已按打开瞬间的格子生成，不能让悬停再改它
-      if (!menu.hidden) return
+      if (!menu.hidden || pinned) return
       const cell = (e.target as HTMLElement | null)?.closest('td, th')
       if (!cell || cell === targetCell) return
       const row = cell.closest('tr')
@@ -1437,6 +2410,12 @@ class TableWidget extends WidgetType {
         const domIndex = domRows.indexOf(row)
         const lineIndex = domIndex === 0 ? 0 : domIndex + 1
         const col = [...row.children].indexOf(cell)
+        // 点选即锁定目标：菜单之后操作的始终是这一格，不再受鼠标移向「⋯」途中的悬停影响
+        if (!menu.hidden) closeMenu()
+        targetRow = lineIndex
+        targetCol = col
+        targetCell = cell as HTMLElement
+        pinned = true
         // 正在编辑另一格：先提交当前内容，再接力打开这一格（提交会让组件重建）
         if (cellEditor && cellEditor.cell !== cell) {
           commitCellEdit(view, this.from, { row: lineIndex, col })
@@ -1446,8 +2425,10 @@ class TableWidget extends WidgetType {
         return
       }
 
-      // 点在表格的空白处（内边距、行与行之间）：只收起编辑框，别把整块退回源码
+      // 点在表格的空白处（内边距、行与行之间）：收起编辑框、解除目标锁定，别把整块退回源码
       e.preventDefault()
+      if (!menu.hidden) closeMenu()
+      pinned = false
       if (cellEditor) commitCellEdit(view, this.from, null)
     })
 
@@ -1633,13 +2614,26 @@ function findPdfBlocks(doc: Text): EmbedBlock[] {
   return blocks
 }
 
+/**
+ * 语法树是增量、延迟解析的：刚挂载或刚切到某篇笔记时，树往往只解析了一部分，
+ * 依赖 syntaxTree 的装饰就只覆盖已解析区域，没解析到的地方还显示源码。
+ * 解析推进时 @codemirror/language 会派发一个 docChanged=false 的事务，
+ * 单靠 docChanged/selectionSet/viewportChanged 捕获不到，装饰就一直停在半成品状态，
+ * 直到用户点一下页面（selectionSet）才重算——表现为「点一下就好了」。
+ * 这里比较前后两棵树的引用，解析一推进就触发重算，把缺失的装饰补上。
+ */
+function syntaxTreeProgressed(before: EditorState, after: EditorState): boolean {
+  return syntaxTree(before) !== syntaxTree(after)
+}
+
 function createBlockField(opts: LivePreviewOptions) {
   return StateField.define<DecorationSet>({
     create(state) {
       return buildBlockDecorations(state, opts)
     },
     update(deco, tr) {
-      if (tr.docChanged || tr.selection) return buildBlockDecorations(tr.state, opts)
+      if (tr.docChanged || tr.selection || syntaxTreeProgressed(tr.startState, tr.state))
+        return buildBlockDecorations(tr.state, opts)
       return deco
     },
     provide: (field) => EditorView.decorations.from(field)
@@ -1655,6 +2649,8 @@ interface RichBlock {
   kind: 'code' | 'mermaid' | 'html'
   text: string
   lang: string
+  /** 代码正文第一个字符的位置：点代码块时光标落到这里（点块首的 ``` 没意义） */
+  codeFrom: number
 }
 
 /**
@@ -1674,7 +2670,16 @@ function findRichBlocks(state: EditorState): RichBlock[] {
       const raw = doc.sliceString(node.from, node.to)
 
       if (node.name === 'HTMLBlock') {
-        out.push({ from: node.from, to: node.to, startLine, endLine, kind: 'html', text: raw, lang: '' })
+        out.push({
+          from: node.from,
+          to: node.to,
+          startLine,
+          endLine,
+          kind: 'html',
+          text: raw,
+          lang: '',
+          codeFrom: node.from
+        })
         return
       }
 
@@ -1690,7 +2695,17 @@ function findRichBlocks(state: EditorState): RichBlock[] {
         .split(/\s+/)[0]
         .toLowerCase()
       const kind = lang === 'mermaid' ? 'mermaid' : 'code'
-      out.push({ from: node.from, to: node.to, startLine, endLine, kind, text: lines.join('\n'), lang })
+      out.push({
+        from: node.from,
+        to: node.to,
+        startLine,
+        endLine,
+        kind,
+        text: lines.join('\n'),
+        lang,
+        // 跳过围栏行和它的换行符；单行围栏（没有正文）夹到块尾，避免越界
+        codeFrom: Math.min(node.from + first.length + 1, node.to)
+      })
     }
   })
 
@@ -1710,9 +2725,14 @@ function highlightCode(code: string, lang: string): string {
 interface MathBlockRange {
   from: number
   to: number
+  /** 正文区间：开围栏换行之后到闭围栏行首，写回源码时只替换这一段 */
+  codeFrom: number
+  codeTo: number
   startLine: number
   endLine: number
   tex: string
+  /** 正文区间的原文（保留空格），编辑框用它做往返校验 */
+  source: string
 }
 
 /**
@@ -1751,12 +2771,19 @@ function findMathBlocks(doc: Text): MathBlockRange[] {
     }
     if (!closed) continue
 
+    const openLine = doc.line(n)
+    const closeLine = doc.line(end)
+    const codeFrom = Math.min(openLine.from + openLine.text.length + 1, closeLine.from)
+    const codeTo = closeLine.from
     out.push({
-      from: doc.line(n).from,
-      to: doc.line(end).to,
+      from: openLine.from,
+      to: closeLine.to,
+      codeFrom,
+      codeTo,
       startLine: n,
       endLine: end,
-      tex: parts.join('\n')
+      tex: parts.join('\n'),
+      source: doc.sliceString(codeFrom, codeTo)
     })
     n = end
   }
@@ -1768,9 +2795,14 @@ function buildBlockDecorations(state: EditorState, opts: LivePreviewOptions): De
   const ranges = state.selection.ranges
   const decos: Range<Decoration>[] = []
 
-  const add = (block: { from: number; to: number; startLine: number; endLine: number }, widget: WidgetType) => {
+  const add = (
+    block: { from: number; to: number; startLine: number; endLine: number },
+    widget: WidgetType,
+    /** 源码块即使被选区碰到也保持渲染态：编辑走共用源码条，不靠光标进围栏 */
+    force = false
+  ) => {
     const touched = ranges.some((r) => r.from <= block.to && r.to >= block.from)
-    if (touched) return false
+    if (touched && !force) return false
     decos.push(Decoration.replace({ block: true, widget }).range(block.from, block.to))
     return true
   }
@@ -1786,15 +2818,46 @@ function buildBlockDecorations(state: EditorState, opts: LivePreviewOptions): De
   }
   for (const block of findRichBlocks(state)) {
     if (block.kind === 'html') {
-      add(block, new HtmlBlockWidget(sanitizeHtml(block.text)))
+      add(block, new HtmlBlockWidget(block.from, sanitizeHtml(block.text)))
     } else if (block.kind === 'mermaid') {
-      add(block, new MermaidWidget(block.text.trim()))
+      add(
+        block,
+        new MermaidWidget(
+          block.from,
+          block.codeFrom,
+          block.codeFrom + block.text.length,
+          block.text,
+          openSourceFrom === block.from,
+          opts.onZoomMermaid
+        ),
+        true
+      )
     } else {
-      add(block, new CodeBlockWidget(block.text, block.lang, highlightCode(block.text, block.lang)))
+      add(
+        block,
+        new CodeBlockWidget(
+          block.from,
+          block.codeFrom,
+          block.text,
+          block.lang,
+          highlightCode(block.text, block.lang)
+        )
+      )
     }
   }
   for (const block of findMathBlocks(state.doc)) {
-    add(block, new MathBlockWidget(renderMath(block.tex, true)))
+    add(
+      block,
+      new MathBlockWidget(
+        block.from,
+        block.codeFrom,
+        block.codeTo,
+        block.source,
+        renderMath(block.tex, true),
+        openSourceFrom === block.from
+      ),
+      true
+    )
   }
   return Decoration.set(decos, true)
 }
@@ -2015,16 +3078,28 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
     for (const image of findImages(body)) {
       const imgFrom = line.from + base + image.index
       const imgTo = imgFrom + image.length
-      if (touches(imgFrom, imgTo)) continue
+      // 不再因选区碰到图片语法就撤掉 widget：点图片边缘时 CM6 会把光标落在
+      // widget 前后的零宽占位上，旧逻辑会瞬间把图片变回源码。编辑走共用源码条。
       const target = splitImageTarget(image.target)
       // PDF 已经由整行的文件卡片接管，这里跳过免得渲染两次
       if (/\.pdf$/i.test(target.src)) continue
+      const source = body.slice(image.index, image.index + image.length)
+      // 图片独占整行：CM6 会在 block widget 周围留一个零宽文本节点占位，
+      // 那一行的正常行高就变成图片上方多出来的一行空白。压成 0 消除它。
+      // 行内还有别的文字时不能压，否则文字会被挤没。
+      if (body.trim() === source) {
+        decos.push(Decoration.line({ class: 'cm-lp-img-line' }).range(line.from))
+      }
       decos.push(
         Decoration.replace({
           widget: new ImageWidget(
             orbitUrl(target.src, dirOf(opts.noteRel)),
             image.alt,
             target.width,
+            source,
+            imgFrom,
+            imgTo,
+            openSourceFrom === imgFrom,
             opts.onZoomImage
           )
         }).range(imgFrom, imgTo)
@@ -2096,14 +3171,20 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
     while ((imgMatch = wikiImage.exec(body)) !== null) {
       const start = line.from + base + imgMatch.index
       const end = start + imgMatch[0].length
-      if (touches(start, end)) continue
       const target = splitImageTarget(imgMatch[1])
+      if (body.trim() === imgMatch[0]) {
+        decos.push(Decoration.line({ class: 'cm-lp-img-line' }).range(line.from))
+      }
       decos.push(
         Decoration.replace({
           widget: new ImageWidget(
             orbitUrl(target.src, dirOf(opts.noteRel)),
             target.src.split('/').pop() ?? '',
             target.width,
+            imgMatch[0],
+            start,
+            end,
+            openSourceFrom === start,
             opts.onZoomImage
           )
         }).range(start, end)
@@ -2245,7 +3326,13 @@ export function livePreview(opts: LivePreviewOptions) {
         }
 
         update(update: ViewUpdate) {
-          if (update.docChanged || update.selectionSet || update.viewportChanged) {
+          // 语法树增量解析推进时同样要重算，否则首屏只装饰到已解析的一半
+          if (
+            update.docChanged ||
+            update.selectionSet ||
+            update.viewportChanged ||
+            syntaxTreeProgressed(update.startState, update.state)
+          ) {
             this.decorations = buildDecorations(update.view, opts)
           }
         }

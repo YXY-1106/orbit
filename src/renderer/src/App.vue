@@ -10,7 +10,6 @@ import CountdownsView from './views/CountdownsView.vue'
 import NotesView from './views/NotesView.vue'
 import TasksView from './views/TasksView.vue'
 import PomodoroView from './views/PomodoroView.vue'
-import ProfileView from './views/ProfileView.vue'
 import SettingsView from './views/SettingsView.vue'
 import PipWindow from './components/PipWindow.vue'
 import FullWindow from './components/FullWindow.vue'
@@ -19,6 +18,7 @@ import { applyWorkspaceState, workspace } from './composables/useWorkspace'
 import { layout, saveLayout } from './composables/useLayout'
 import { go, nav } from './composables/useNav'
 import { restoreSession, startSessionTracking } from './composables/useSession'
+import { notes, openNote, resetNotes } from './stores/notes'
 import type { OpenWorkspaceResult } from '../../shared/types'
 
 /**
@@ -28,6 +28,30 @@ import type { OpenWorkspaceResult } from '../../shared/types'
 const isPip = typeof window !== 'undefined' && window.location.hash === '#pip'
 /** 全屏倒计时同样复用主渲染入口，只挂 FullWindow，不跑第二份计时器 */
 const isFull = typeof window !== 'undefined' && window.location.hash === '#full'
+
+/**
+ * 标签页拖出后的独立窗口：#note=<相对路径>。
+ * 这种窗口只开这一篇笔记，不跑主窗口的会话恢复与侧栏流程。
+ */
+const detachedNote = (() => {
+  if (typeof window === 'undefined') return null
+  const match = /^#note=(.+)$/.exec(window.location.hash)
+  if (!match) return null
+  try {
+    return decodeURIComponent(match[1])
+  } catch {
+    return match[1]
+  }
+})()
+const isDetached = !!detachedNote
+
+/**
+ * 小窗和主窗口共用同一份样式表：给小窗的 <html> 打个标记，
+ * 让只属于小窗的窗口级样式（暖色底、字体）不外泄到主窗口。
+ */
+if (isPip && typeof document !== 'undefined') {
+  document.documentElement.classList.add('pip-win')
+}
 
 /** 当前视图由 nav 单例托管：会话快照要读它，重启后才知道该回哪个模块 */
 const current = computed(() => nav.view)
@@ -78,6 +102,19 @@ onMounted(async () => {
   workspace.defaultDir = startup.defaultDir
   workspace.skipPrompt = startup.skipPrompt
 
+  // 独立笔记窗口只承接一篇笔记：不恢复主窗口标签，也不写回会话快照。
+  if (isDetached) {
+    if (!startup.opened && startup.last) await openPath(startup.last)
+    if (workspace.root && detachedNote) {
+      resetNotes()
+      go('notes')
+      await openNote(detachedNote)
+      notes.tabs = notes.tabs.filter((tab) => tab.relPath === detachedNote)
+      notes.active = detachedNote
+    }
+    return
+  }
+
   if (startup.opened) {
     applyWorkspaceState(startup.opened)
     // 打开工作区之后再还原：快照要拿 root 和目录树校验标签还在不在。
@@ -116,14 +153,37 @@ const VIEWS = {
   countdowns: CountdownsView,
   notes: NotesView,
   tasks: TasksView,
-  pomodoro: PomodoroView,
-  profile: ProfileView,
-  settings: SettingsView
+  pomodoro: PomodoroView
 } as const
 
-const currentView = computed(
-  () => VIEWS[current.value as keyof typeof VIEWS] ?? DashboardView
-)
+/**
+ * 设置不再占主视图：点侧栏设置时只开弹窗，背后保留原来那个模块。
+ * 老会话里若记着 settings，启动时回落到工作台，避免出现没有弹窗壳的设置页。
+ */
+const currentView = computed(() => {
+  const key = current.value === 'settings' ? 'dashboard' : current.value
+  return VIEWS[key as keyof typeof VIEWS] ?? DashboardView
+})
+const settingsOpen = ref(false)
+const settingsReturn = ref('dashboard')
+
+function handleNavigate(view: string) {
+  if (view === 'settings') {
+    settingsReturn.value = settingsOpen.value
+      ? settingsReturn.value
+      : current.value === 'settings' ? 'dashboard' : current.value
+    settingsOpen.value = true
+    return
+  }
+  settingsOpen.value = false
+  go(view)
+}
+
+function closeSettings() {
+  if (!settingsOpen.value) return
+  settingsOpen.value = false
+  go(settingsReturn.value || 'dashboard')
+}
 
 /**
  * 切换侧栏收起状态并立即落盘。
@@ -268,6 +328,14 @@ function openInExplorer() {
   window.orbit.workspace.openInExplorer()
 }
 
+/** 独立笔记窗口的标题栏按钮 */
+function detachedMinimize(): void {
+  void window.orbit.window.minimize()
+}
+function detachedClose(): void {
+  void window.orbit.window.close()
+}
+
 /* ------------------------------------------------------------------
    窗口缩放
    原生阴影窗口的缩放热区在卡片四周，用户可以直接从卡片边缘开始拖拽。
@@ -301,6 +369,20 @@ function endResize() {
   <FullWindow v-if="isFull" />
   <PipWindow v-else-if="isPip" />
 
+  <!-- 标签页拖出后的独立笔记窗口：只留标题栏和笔记编辑区 -->
+  <div v-else-if="isDetached" class="detached-shell">
+    <div class="detached-bar">
+      <span class="dt-title">{{ detachedNote?.split('/').pop()?.replace(/\.md$/i, '') || '笔记' }}</span>
+      <span class="dt-sub">独立窗口</span>
+      <span class="dt-spacer" />
+      <button class="dt-btn" aria-label="最小化" @click="detachedMinimize">—</button>
+      <button class="dt-btn" aria-label="关闭" @click="detachedClose">✕</button>
+    </div>
+    <div class="detached-body">
+      <NotesView />
+    </div>
+  </div>
+
   <!-- 最大化时圆角和阴影自动收掉 -->
   <div v-else class="shell" :class="{ maxed: maximized }">
     <!-- 侧栏宽度用 CSS 变量下发，SideBar 内部的 min-width 也跟着走 -->
@@ -322,7 +404,10 @@ function endResize() {
       />
 
       <div class="body">
-        <SideBar :current="current" @navigate="go" />
+        <SideBar
+          :current="settingsOpen ? 'settings' : (current === 'settings' ? 'dashboard' : current)"
+          @navigate="handleNavigate"
+        />
 
         <!-- 收起时侧栏宽度为 0，分隔条跟着消失，避免留下一条抓不到的线 -->
         <SplitHandle
@@ -339,7 +424,7 @@ function endResize() {
         <main class="main">
           <component
             :is="currentView"
-            @navigate="go"
+            @navigate="handleNavigate"
             @open-workspace="showModal('switch')"
             @toggle-sidebar="toggleSidebar"
           />
@@ -347,6 +432,7 @@ function endResize() {
       </div>
 
       <!-- 弹窗挂在应用卡片内部：遮罩只覆盖卡片、跟随圆角裁切 -->
+      <SettingsView v-if="settingsOpen" @close="closeSettings" />
       <WorkspaceModal
         v-if="modal"
         :mode="modal"
@@ -387,6 +473,51 @@ function endResize() {
 </template>
 
 <style scoped>
+.detached-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+
+.detached-bar {
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line-soft);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.detached-bar .dt-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.detached-bar .dt-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: .08em;
+  color: var(--ink-4);
+}
+.detached-bar .dt-spacer { flex: 1; }
+.detached-bar .dt-btn {
+  width: 28px;height: 26px;
+  border: none;background: transparent;border-radius: 5px;
+  color: var(--ink-3);font-size: 12px;cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.detached-bar .dt-btn:hover { background: var(--line-soft); color: var(--ink); }
+
+.detached-body { flex: 1; min-height: 0; }
+/* 独立窗口只写笔记：文件树、大纲栏和两条拖动条都不出现 */
+.detached-body :deep(.notes > .tree),
+.detached-body :deep(.notes > .split-handle),
+.detached-body :deep(.editor-row > .outline),
+.detached-body :deep(.editor-row > .split-handle) { display: none; }
+
 .shell {
   position: relative;
   height: 100%;

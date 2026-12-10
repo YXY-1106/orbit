@@ -3,6 +3,11 @@
  * 放在 shared 是为了避免三处各写一份、字段一改就漏。
  */
 
+import type { Keybindings } from './keybindings'
+import type { SaveStats } from './diff'
+
+export type { SaveStats } from './diff'
+
 export type CloseBehavior = 'minimize' | 'quit'
 
 /** 最近工作区：路径是唯一身份，名称随标记文件走 */
@@ -81,6 +86,8 @@ export interface AppSettings {
   windowLevel: 'alwaysOnTop' | 'normal'
   /** 开机自动启动 */
   autoLaunch: boolean
+  /** 自定义快捷键（应用级，跟这台电脑走） */
+  keybindings: Keybindings
 }
 
 export type WorkspaceNodeType = 'dir' | 'file'
@@ -139,6 +146,8 @@ export interface NoteMutationResult {
   relPath?: string
   content?: string
   error?: string
+  /** notes:write 返回本次最小 diff 的统计，供状态栏显示 */
+  stats?: SaveStats
 }
 
 /** 外部改动通知（AI / 其他编辑器写入） */

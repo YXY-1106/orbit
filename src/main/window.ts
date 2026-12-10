@@ -9,6 +9,57 @@ import { join } from 'path'
  * - hasShadow: true     使用系统原生阴影（Windows 10+ 的 Aero 阴影）
  * - backgroundColor: 白色，因为不再使用透明窗口
  */
+/**
+ * 标签页拖出来后的独立笔记窗口。
+ * 用 #note=<相对路径> 告诉渲染层只开这一篇，不恢复主窗口的标签页与模块位置。
+ */
+export function createDetachedNoteWindow(relPath: string, x?: number, y?: number): BrowserWindow {
+  const title = relPath.split('/').pop()?.replace(/\.md$/i, '') || '笔记'
+  const win = new BrowserWindow({
+    width: 980,
+    height: 720,
+    minWidth: 680,
+    minHeight: 480,
+    frame: false,
+    hasShadow: true,
+    show: false,
+    title: `Orbit · ${title}`,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      spellcheck: true
+    }
+  })
+
+  if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+    win.setPosition(Math.round(x), Math.round(y))
+  }
+
+  win.once('ready-to-show', () => {
+    win.show()
+    win.focus()
+  })
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  const hash = `note=${encodeURIComponent(relPath)}`
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (!process.env.NODE_ENV?.includes('production') && devUrl) {
+    const url = new URL(devUrl)
+    url.hash = hash
+    void win.loadURL(url.toString())
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'), { hash })
+  }
+
+  return win
+}
+
 export function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1320,

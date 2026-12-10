@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, screen, shell, type Rectangle } from 'electron'
-import { createMainWindow } from './window'
+import { createDetachedNoteWindow, createMainWindow } from './window'
 import {
   loadSettings,
   saveSettings,
@@ -262,6 +262,16 @@ function registerIpc() {
   ipcMain.handle('window:getState', (e) => ({
     maximized: BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false
   }))
+
+  // 标签页拖出 / 右键「在新窗口中打开」
+  ipcMain.handle('window:openNote', (_e, rel: unknown, x: unknown, y: unknown) => {
+    const relPath = String(rel ?? '')
+    if (!relPath || !/\.md$/i.test(relPath)) return false
+    const px = typeof x === 'number' && Number.isFinite(x) ? x : undefined
+    const py = typeof y === 'number' && Number.isFinite(y) ? y : undefined
+    createDetachedNoteWindow(relPath, px, py)
+    return true
+  })
 
   // 自定义缩放：渲染进程在卡片边缘按下时开始，移动时按屏幕坐标算新 bounds
   ipcMain.handle('window:beginResize', (e, dir: unknown, startX: unknown, startY: unknown) => {

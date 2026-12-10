@@ -61,35 +61,30 @@ function act(action: PomodoroPipAction): void {
 </template>
 
 <style>
-:root {
+/* 小窗是独立窗口，但和主窗口共用同一份渲染入口与样式表：
+   这里每条规则都必须挂在 .pip（或 html.pip-win）下，否则会漏进主窗口。
+   教训：早先裸写 .p{background:var(--soft)}，主窗口里凡是用 .p 的地方
+   （工作区弹窗的路径、目标列表的路径…）都被染上了一层浅橙底。 */
+html.pip-win body {
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  background: linear-gradient(160deg, #fffbf8, #fdf4f0);
+  color: #0a0f16;
+}
+
+.pip {
   --a: #c45742;
   --d: #a84332;
   --soft: #fdf4f0;
   --tint: #fbeee3;
   --line: #e9c8bc;
   --rest: #87998d;
-}
-* {
-  box-sizing: border-box;
-}
-html,
-body {
-  margin: 0;
-  height: 100%;
+  /* 铺满窗口并自绘暖色底：body 的背景是主窗口的，不能在这里动 */
+  position: fixed;
+  inset: 0;
   overflow: hidden;
-}
-body {
-  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   background: linear-gradient(160deg, #fffbf8, #fdf4f0);
   color: #0a0f16;
-}
-html[data-mode="short"],
-html[data-mode="long"] {
-  --a: #87998d;
-  --d: #5e7064;
-  --tint: #e4eae5;
-  --soft: #f2f5f2;
-  --line: #dce5dd;
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
 }
 .pip[data-mode="short"],
 .pip[data-mode="long"] {
@@ -101,7 +96,7 @@ html[data-mode="long"] {
 }
 /* 自绘标题栏：系统默认栏会带 File/Edit/View/Window 菜单和最小化按钮，
    这里只放「最大化 / 关闭」两个按钮，并承担窗口拖拽。 */
-.p {
+.pip .p {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -112,17 +107,17 @@ html[data-mode="long"] {
   -webkit-app-region: drag;
   user-select: none;
 }
-.p span {
+.pip .p span {
   font-size: 11px;
   font-weight: 600;
   color: var(--d);
 }
-.pa {
+.pip .pa {
   display: flex;
   gap: 2px;
   -webkit-app-region: no-drag;
 }
-.pa button {
+.pip .pa button {
   width: 22px;
   height: 22px;
   border: none;
@@ -133,25 +128,25 @@ html[data-mode="long"] {
   line-height: 1;
   cursor: pointer;
 }
-.pa button:hover {
+.pip .pa button:hover {
   background: var(--tint);
   color: var(--d);
 }
-.pa .px:hover {
+.pip .pa .px:hover {
   background: #c62828;
   color: #fff;
 }
-.b {
+.pip .b {
   padding: 10px 14px 12px;
 }
-.m {
+.pip .m {
   font-size: 11px;
   font-weight: 600;
   color: var(--d);
   text-align: center;
   margin-bottom: 2px;
 }
-.t {
+.pip .t {
   font-family: Consolas, "SF Mono", monospace;
   font-size: 32px;
   font-weight: 500;
@@ -159,7 +154,7 @@ html[data-mode="long"] {
   letter-spacing: -0.04em;
   color: var(--d);
 }
-.k {
+.pip .k {
   font-size: 11px;
   color: #7e8a9d;
   text-align: center;
@@ -168,25 +163,25 @@ html[data-mode="long"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.g {
+.pip .g {
   height: 4px;
   border-radius: 4px;
   background: var(--tint);
   overflow: hidden;
   margin-top: 11px;
 }
-.g i {
+.pip .g i {
   display: block;
   height: 100%;
   width: 0;
   background: var(--a);
 }
-.c {
+.pip .c {
   display: flex;
   gap: 8px;
   margin-top: 11px;
 }
-.c button {
+.pip .c button {
   flex: 1;
   height: 28px;
   border: 1px solid var(--line);
@@ -196,7 +191,7 @@ html[data-mode="long"] {
   font-size: 12px;
   cursor: pointer;
 }
-.c button:first-child {
+.pip .c button:first-child {
   background: var(--a);
   border-color: var(--a);
   color: #fff;

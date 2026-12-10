@@ -12,7 +12,6 @@ export const VIEW_IDS = [
   'notes',
   'tasks',
   'pomodoro',
-  'profile',
   'settings'
 ] as const
 

@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { readFileSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { atomicWriteFile } from '../core/fs/atomicWrite'
+import { DEFAULT_KEYBINDINGS, sanitizeKeybindings } from '../shared/keybindings'
 import { LAYOUT_DEFAULTS } from '../shared/layout'
 import type { AppSettings, SessionSnapshot, SessionTab } from '../shared/types'
 
@@ -43,6 +44,7 @@ function defaults(): AppSettings {
     windowOpacity: 85,
     windowLevel: 'alwaysOnTop',
     autoLaunch: false,
+    keybindings: { ...DEFAULT_KEYBINDINGS },
   }
 }
 
@@ -56,6 +58,8 @@ export function loadSettings(): AppSettings {
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     // 老版本设置文件没有新字段，用默认值补齐；已存在的值原样保留
     cache = { ...defaults(), ...parsed }
+    // 快捷键是明文 JSON，手改坏过就回落默认值，别让设置页拿到脏数据
+    cache.keybindings = sanitizeKeybindings(parsed.keybindings)
   } catch {
     // 文件不存在或内容损坏都回落到默认值，不阻断启动
     cache = defaults()
@@ -66,6 +70,8 @@ export function loadSettings(): AppSettings {
 
 export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
   const next = { ...loadSettings(), ...patch }
+  // 渲染层已校验过，这里再兜一层：IPC 参数被改坏也不会写进设置文件
+  if (patch.keybindings) next.keybindings = sanitizeKeybindings(patch.keybindings)
   cache = next
   await atomicWriteFile(settingsPath(), JSON.stringify(next, null, 2) + '\n')
   return next

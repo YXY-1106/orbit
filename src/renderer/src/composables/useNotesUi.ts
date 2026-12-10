@@ -10,5 +10,9 @@ export const notesUi = reactive({
   /** 文件树里展开的目录（relPath） */
   expanded: new Set<string>(),
   /** 右侧大纲 / 反链栏是否展开 */
-  outlineOpen: true
+  outlineOpen: true,
+  /** 专注模式：只高亮当前行，其余正文淡出 */
+  focusMode: false,
+  /** 打字机模式：光标所在行保持在视口中间 */
+  typewriterMode: false
 })

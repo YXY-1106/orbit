@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import type { EditorState } from '@codemirror/state'
-import type { SessionTab, WorkspaceNode } from '../../../shared/types'
+import type { SaveStats, SessionTab, WorkspaceNode } from '../../../shared/types'
 import { workspace } from '../composables/useWorkspace'
 import { normalizeKey, slugify } from '../editor/slug'
 
@@ -42,6 +42,10 @@ export const notes = reactive({
   error: '',
   /** 由外部（草稿恢复 / 外部改动）替换正文时自增，编辑器据此重设内容 */
   textVersion: 0,
+  /** 正文每次本地改动都 +1，状态栏字数统计据此刷新（不触发编辑器重设正文） */
+  contentVersion: 0,
+  /** 上一次成功保存的最小 diff 统计 */
+  lastSave: null as SaveStats | null,
   /**
    * 别的页面要求打开的笔记（工作台点"最近笔记"走这里）。
    * 笔记页读到后自行打开并清空，避免跨页面传函数。
@@ -348,6 +352,7 @@ export function applyLocalChange(relPath: string, text: string): void {
   const tab = notes.tabs.find((t) => t.relPath === relPath)
   if (tab) tab.dirty = text !== doc.savedText
   notes.saveState = 'dirty'
+  notes.contentVersion += 1
   notes.outline = parseOutline(text)
   writeDraftSoon(relPath)
   scheduleSave(relPath)
@@ -362,6 +367,7 @@ export function replaceText(relPath: string, text: string, asSaved: boolean): vo
   const tab = notes.tabs.find((t) => t.relPath === relPath)
   if (tab) tab.dirty = text !== doc.savedText
   notes.textVersion += 1
+  notes.contentVersion += 1
   notes.outline = parseOutline(text)
 }
 
@@ -419,6 +425,7 @@ export async function saveNow(relPath: string): Promise<void> {
   }
 
   doc.savedText = snapshot
+  notes.lastSave = res.stats ?? null
   // 写盘期间可能又有输入：只有内容仍与快照一致才算干净
   const tab = notes.tabs.find((t) => t.relPath === relPath)
   const stillClean = doc.text === snapshot
@@ -523,6 +530,8 @@ export function resetNotes(): void {
   notes.outline = []
   notes.error = ''
   notes.saveState = 'saved'
+  notes.lastSave = null
+  notes.contentVersion += 1
   // 上一个工作区的光标与待恢复位置都作废，否则会串到新工作区的同名笔记上
   notes.pendingCursor = null
   caret.relPath = null

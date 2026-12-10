@@ -22,6 +22,17 @@ import { buildPrintableHtml } from '../editor/exportHtml'
 import { dirOf } from '../editor/assets'
 import { editorStates, caret, getText, notes } from '../stores/notes'
 import { workspace } from '../composables/useWorkspace'
+import { notesUi } from '../composables/useNotesUi'
+import {
+  clearInline,
+  htmlToMarkdownLite,
+  insertSnippet,
+  markdownToPlain,
+  replaceRange,
+  selectedRange,
+  setBlock,
+  wrapSelection
+} from '../editor/editorCommands'
 import type { WorkspaceNode } from '../../../shared/types'
 
 /**
@@ -48,8 +59,8 @@ const emit = defineEmits<{
 
 const host = ref<HTMLDivElement | null>(null)
 const previewEl = ref<HTMLDivElement | null>(null)
-/** 双击图片后的放大层：null 表示没打开 */
-const zoom = ref<{ src: string; alt: string } | null>(null)
+/** 图片 / Mermaid 图的放大层：null 表示没打开 */
+const zoom = ref<{ src?: string; svg?: string; alt: string } | null>(null)
 
 /** 关掉图片放大层 */
 function closeZoom(): void {
@@ -123,9 +134,9 @@ const previewFontTheme = EditorView.theme({
   }
 })
 
-/** 按模式挑选字体主题 */
+/** 按模式挑选字体主题：只有实时预览用正文比例字体，源码与分屏左侧都该是等宽 */
 function fontTheme(mode: 'live' | 'source' | 'split') {
-  return mode === 'source' ? sourceFontTheme : previewFontTheme
+  return mode === 'live' ? previewFontTheme : sourceFontTheme
 }
 
 /** 工作区里所有 Markdown 笔记的标题，供 [[ 补全使用 */
@@ -178,14 +189,23 @@ const linkClick = EditorView.domEventHandlers({
   }
 })
 
-function previewExtensions() {
-  if (props.mode === 'source') return []
+/**
+ * 预览装饰。显式接收 mode（不读 props.mode），避免 cached state 恢复后、
+ * 或 watch 触发顺序变化时出现「配置与当前模式不一致」。
+ * - live：挂全部装饰（标题放大、图片内嵌等）
+ * - source / split 左侧：纯源码，不挂任何装饰
+ */
+function previewExtensions(mode: 'live' | 'source' | 'split') {
+  if (mode !== 'live') return []
   return livePreview({
     noteRel: props.relPath,
     onOpenFrontmatter: () => emit('open-frontmatter'),
     onOpenFile: (target) => emit('open-file', target),
     onZoomImage: (src, alt) => {
       zoom.value = { src, alt }
+    },
+    onZoomMermaid: (svg) => {
+      zoom.value = { svg, alt: 'Mermaid 图表' }
     },
     onOpenHref: (href) => emit('open-href', href)
   })
@@ -221,6 +241,215 @@ const pasteHandler = EditorView.domEventHandlers({
     return true
   }
 })
+
+/* ------------------------------------------------------------------
+   文档右键菜单：所有命令都直接作用于 CodeMirror 当前文档
+   ------------------------------------------------------------------ */
+// flip：靠近窗口右边缘时，二级子菜单改为向左展开
+const docCtx = ref<{ x: number; y: number; flip: boolean } | null>(null)
+
+const COPY_AS = [
+  { key: 'copy-md', label: 'Markdown 源码', hk: '.md' },
+  { key: 'copy-rich', label: '富文本', hk: '公众号 / 邮件' },
+  { key: 'copy-html', label: 'HTML', hk: '带内联样式' },
+  { key: 'copy-plain', label: '纯文本', hk: '去掉格式' }
+] as const
+
+const PASTE_AS = [
+  { key: 'paste-md', label: 'Markdown（自动转换）', hk: '' },
+  { key: 'paste-source', label: '保留源格式', hk: '' },
+  { key: 'paste-text', label: '仅文字（去样式）', hk: '' }
+] as const
+
+const INLINE_ACTIONS = [
+  { key: 'bold', label: '加粗', ic: 'B', hk: 'Ctrl+B' },
+  { key: 'italic', label: '斜体', ic: 'I', hk: 'Ctrl+I' },
+  { key: 'underline', label: '下划线', ic: 'U', hk: 'Ctrl+U' },
+  { key: 'strike', label: '删除线', ic: 'S', hk: '' },
+  { key: 'code', label: '行内代码', ic: '</>', hk: '' },
+  { key: 'link', label: '链接', ic: '@', hk: 'Ctrl+K' },
+  { key: 'mark', label: '高亮', ic: '==', hk: '' },
+  { key: 'sup', label: '上标', ic: '^', hk: '' },
+  { key: 'sub', label: '下标', ic: '~', hk: '' },
+  { key: 'clear', label: '清除样式', ic: '', hk: '' }
+] as const
+
+const PARAGRAPH_ACTIONS = [
+  { key: 'body', label: '正文', hk: 'Ctrl+0' },
+  { key: 'h1', label: '标题 1', hk: 'Ctrl+1' },
+  { key: 'h2', label: '标题 2', hk: 'Ctrl+2' },
+  { key: 'h3', label: '标题 3', hk: 'Ctrl+3' },
+  { key: 'h4', label: '标题 4', hk: '' },
+  { key: 'h5', label: '标题 5', hk: '' },
+  { key: 'h6', label: '标题 6', hk: '' },
+  { key: 'quote', label: '引用', hk: '>' },
+  { key: 'code-block', label: '代码块', hk: '```' },
+  { key: 'math-block', label: '数学公式', hk: '$$' },
+  { key: 'list', label: '无序列表', hk: '-' },
+  { key: 'task-line', label: '任务列表', hk: '- [ ]' },
+  { key: 'hr', label: '分割线', hk: '---' }
+] as const
+
+const INSERT_ACTIONS = [
+  { key: 'insert-table', label: '表格', hk: '/table' },
+  { key: 'insert-code', label: '代码块', hk: '' },
+  { key: 'insert-math', label: '公式块', hk: '' },
+  { key: 'insert-mermaid', label: 'Mermaid 图', hk: '' },
+  { key: 'insert-image', label: '图片', hk: '' },
+  { key: 'insert-link', label: '链接', hk: '' },
+  { key: 'insert-footnote', label: '脚注', hk: '' },
+  { key: 'insert-toc', label: '目录', hk: '' },
+  { key: 'insert-callout', label: '提示块', hk: '' },
+  { key: 'insert-date', label: '今天的日期', hk: '' },
+  { key: 'insert-wiki', label: '双链 [[', hk: '' },
+  { key: 'insert-task', label: '任务项', hk: '' }
+] as const
+
+const CTX_W = 224
+const CTX_H = 280
+const SUB_W = 214
+
+function openDocMenu(event: MouseEvent): void {
+  if ((event.target as HTMLElement | null)?.closest('input, textarea')) return
+  const x = Math.max(8, Math.min(event.clientX, window.innerWidth - CTX_W - 8))
+  const y = Math.max(8, Math.min(event.clientY, window.innerHeight - CTX_H - 8))
+  docCtx.value = {
+    x,
+    y,
+    // 右侧空间不够容纳子菜单时向左展开
+    flip: x + CTX_W + SUB_W + 16 > window.innerWidth
+  }
+}
+
+function closeDocMenu(): void {
+  docCtx.value = null
+}
+
+function onDocMenuKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeDocMenu()
+}
+
+/** 专注 / 打字机模式只给 CM 根节点加 class，具体表现全交给 CSS */
+function syncEditorModes(): void {
+  if (!view) return
+  view.dom.classList.toggle('focus-mode', notesUi.focusMode)
+  view.dom.classList.toggle('typewriter-mode', notesUi.typewriterMode)
+  if (notesUi.typewriterMode) centerCursor()
+}
+
+/** 打字机模式：把当前行滚到编辑器视口中间 */
+function centerCursor(): void {
+  if (!view || !notesUi.typewriterMode) return
+  const pos = view.state.selection.main.head
+  const block = view.lineBlockAt(pos)
+  const scroller = view.scrollDOM
+  scroller.scrollTop = Math.max(0, block.top - scroller.clientHeight / 2 + block.height / 2)
+}
+
+watch(() => notesUi.focusMode, syncEditorModes)
+watch(() => notesUi.typewriterMode, syncEditorModes)
+
+async function runDocAction(action: string): Promise<void> {
+  if (!view) return
+  closeDocMenu()
+
+  if (action === 'cut' || action === 'copy' || action.startsWith('copy-')) {
+    const { from, to, text } = selectedRange(view)
+    if (action === 'cut' || action === 'copy' || action === 'copy-md') {
+      await window.orbit.clipboard.writeText(text)
+    } else if (action === 'copy-html' || action === 'copy-rich') {
+      const html = renderMarkdown(text, dirOf(props.relPath))
+      if (action === 'copy-html') await window.orbit.clipboard.writeText(html)
+      else await window.orbit.clipboard.writeRich(text, html)
+    } else if (action === 'copy-plain') {
+      await window.orbit.clipboard.writeText(markdownToPlain(text))
+    }
+    if (action === 'cut') replaceRange(view, from, to, '')
+    return
+  }
+
+  if (action.startsWith('paste-')) {
+    const text = await window.orbit.clipboard.readText()
+    const html = await window.orbit.clipboard.readHtml()
+    let insert = text
+    if (action === 'paste-source' && html) insert = htmlToMarkdownLite(html)
+    if (action === 'paste-text') insert = markdownToPlain(text)
+    insertSnippet(view, insert)
+    return
+  }
+
+  switch (action) {
+    case 'bold': wrapSelection(view, '**', '**'); break
+    case 'italic': wrapSelection(view, '*', '*'); break
+    case 'underline': wrapSelection(view, '<u>', '</u>'); break
+    case 'strike': wrapSelection(view, '~~', '~~'); break
+    case 'code': wrapSelection(view, '`', '`', '代码'); break
+    case 'link': insertSnippet(view, '[文字](https://)', 'https://'); break
+    case 'mark': wrapSelection(view, '==', '=='); break
+    case 'sup': wrapSelection(view, '<sup>', '</sup>'); break
+    case 'sub': wrapSelection(view, '<sub>', '</sub>'); break
+    case 'clear': clearInline(view); break
+
+    case 'body':
+    case 'h1':
+    case 'h2':
+    case 'h3':
+    case 'h4':
+    case 'h5':
+    case 'h6':
+    case 'quote':
+    case 'code-block':
+    case 'math-block':
+    case 'list':
+    case 'task-line':
+    case 'hr':
+      setBlock(
+        view,
+        action
+          .replace('-block', '')
+          .replace('task-line', 'task')
+          .replace('body', 'body')
+      )
+      break
+
+    case 'insert-table':
+      insertSnippet(view, '\n| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n', '列 1')
+      break
+    case 'insert-code':
+      insertSnippet(view, '\n```js\n代码\n```\n', '代码')
+      break
+    case 'insert-math':
+      insertSnippet(view, '\n$$\nE = mc^2\n$$\n', 'E = mc^2')
+      break
+    case 'insert-mermaid':
+      insertSnippet(view, '\n```mermaid\ngraph TD\n  A --> B\n```\n', 'A')
+      break
+    case 'insert-image':
+      insertSnippet(view, '![说明](assets/image.png)', '说明')
+      break
+    case 'insert-link':
+      insertSnippet(view, '[标题](https://)', 'https://')
+      break
+    case 'insert-footnote':
+      insertSnippet(view, '文字[^1]\n\n[^1]: 脚注内容', '脚注内容')
+      break
+    case 'insert-toc':
+      insertSnippet(view, '\n- [标题](#标题)\n', '标题')
+      break
+    case 'insert-callout':
+      insertSnippet(view, '\n> [!NOTE]\n> 提示内容\n', '提示内容')
+      break
+    case 'insert-date':
+      insertSnippet(view, new Date().toISOString().slice(0, 10))
+      break
+    case 'insert-wiki':
+      insertSnippet(view, '[[笔记标题]]', '笔记标题')
+      break
+    case 'insert-task':
+      insertSnippet(view, '\n- [ ] 待办事项', '待办事项')
+      break
+  }
+}
 
 /** 分屏预览前先去掉 frontmatter，并把笔记语法转成可视元素 */
 function renderPreview(text: string): string {
@@ -380,6 +609,29 @@ function applyPendingCursor(): void {
   })
 }
 
+/**
+ * 把编辑器当前的 Compartment 配置强制对齐到 props.mode。
+ *
+ * 为什么需要它：editorStates 缓存的是完整 EditorState（含 Compartment 配置）。
+ * 切模式那次 dispatch 只有 effects、没有 docChanged/selectionSet，updateListener
+ * 不会重新缓存，于是缓存里永远留着「旧模式」的配置。等下次挂载 / 切回这个笔记
+ * view.setState(cached) 时，旧的装饰/字体就回来了 —— 表现就是图标是「源码」、
+ * 编辑区却还是实时预览。所以凡是「state 被整体替换」的时机都要再对齐一次。
+ */
+function syncModeToView(): void {
+  if (!view) return
+  const mode = props.mode
+  view.dispatch({
+    effects: [
+      fontCompartment.reconfigure(fontTheme(mode)),
+      previewCompartment.reconfigure(previewExtensions(mode))
+    ]
+  })
+  // reconfigure 本身不进 updateListener 的缓存分支，这里主动更新一次缓存，
+  // 保证之后切走再切回拿到的是当前模式的配置。
+  editorStates.set(props.relPath, view.state)
+}
+
 function createState(relPath: string): EditorState {
   return EditorState.create({
     doc: getText(relPath),
@@ -390,7 +642,7 @@ function createState(relPath: string): EditorState {
       editorTheme,
       fontCompartment.of(fontTheme(props.mode)),
       autocompletion({ override: [wikiLinkSource] }),
-      previewCompartment.of(previewExtensions()),
+      previewCompartment.of(previewExtensions(props.mode)),
       // 搜索状态与高亮：面板换成隐藏空壳，真正的界面是 .findbar
       search({
         createPanel: () => {
@@ -427,6 +679,7 @@ function createState(relPath: string): EditorState {
           emit('change', props.relPath, text)
           scheduleRender(text)
         }
+        if (notesUi.typewriterMode) requestAnimationFrame(centerCursor)
       })
     ]
   })
@@ -438,8 +691,12 @@ onMounted(() => {
     parent: host.value as HTMLElement,
     state: cached ?? createState(props.relPath)
   })
+  document.addEventListener('mousedown', closeDocMenu)
+  document.addEventListener('keydown', onDocMenuKeydown)
   view.scrollDOM.addEventListener('scroll', syncScroll, { passive: true })
   view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
+  // cached state 带着它上次保存时的模式配置，挂载后按当前模式纠正一次
+  syncModeToView()
   if (props.mode === 'split') renderNow(view.state.doc.toString())
   view.focus()
   // 启动恢复：快照里的光标位置可能比编辑器先到，这里补上
@@ -448,6 +705,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (renderTimer) clearTimeout(renderTimer)
+  document.removeEventListener('mousedown', closeDocMenu)
+  document.removeEventListener('keydown', onDocMenuKeydown)
   if (view) {
     view.scrollDOM.removeEventListener('scroll', syncScroll)
     view.scrollDOM.removeEventListener('scroll', rememberScroll)
@@ -467,6 +726,8 @@ watch(
     if (prev) editorStates.set(prev, view.state)
     const cached = editorStates.get(next)
     view.setState(cached ?? createState(next))
+    // 恢复的 cached state 可能来自另一种模式，按当前模式纠正
+    syncModeToView()
     if (props.mode === 'split') renderNow(view.state.doc.toString())
     view.focus()
     // 恢复流程可能比编辑器挂载晚（标签是异步读盘的），换到目标笔记时再试一次
@@ -482,12 +743,7 @@ watch(
   () => props.mode,
   async (mode) => {
     if (!view) return
-    view.dispatch({
-      effects: [
-        fontCompartment.reconfigure(fontTheme(mode)),
-        previewCompartment.reconfigure(previewExtensions())
-      ]
-    })
+    syncModeToView()
     if (mode === 'split') {
       renderNow(view.state.doc.toString())
       await nextTick()
@@ -660,12 +916,82 @@ defineExpose({ focusLine, buildExportHtml, openFind })
     </div>
 
     <div class="editor-wrap" :class="{ split: props.mode === 'split' }">
-      <div ref="host" class="editor-host" />
+      <div ref="host" class="editor-host" @contextmenu.prevent="openDocMenu" />
       <div v-if="props.mode === 'split'" ref="previewEl" class="md-preview" v-html="rendered" @click="onPreviewClick" />
 
-      <!-- 图片放大层：点任意处关闭 -->
+      <!-- 图片 / 图表放大层：点任意处关闭 -->
       <div v-if="zoom" class="zoom-mask" @click="closeZoom">
-        <img :src="zoom.src" :alt="zoom.alt" />
+        <img v-if="zoom.src" :src="zoom.src" :alt="zoom.alt" />
+        <div v-else-if="zoom.svg" class="zoom-svg" v-html="zoom.svg" @click.stop></div>
+      </div>
+    </div>
+
+    <!-- 文档右键菜单：单列紧凑项 + hover 二级子菜单，和 UI 原型保持一致 -->
+    <div
+      v-if="docCtx"
+      class="doc-ctx"
+      :class="{ flip: docCtx.flip }"
+      :style="{ left: `${docCtx.x}px`, top: `${docCtx.y}px` }"
+      @mousedown.stop
+      @click.stop
+      @contextmenu.prevent
+    >
+      <div class="dc-item" @click="runDocAction('cut')">剪切<span class="dc-hk">Ctrl+X</span></div>
+      <div class="dc-item" @click="runDocAction('copy')">复制<span class="dc-hk">Ctrl+C</span></div>
+      <div class="dc-item" @click="runDocAction('paste-md')">粘贴<span class="dc-hk">Ctrl+V</span></div>
+      <div class="dc-sep" />
+
+      <div class="dc-item has-sub">复制为…
+        <div class="dc-sub">
+          <div
+            v-for="item in COPY_AS"
+            :key="item.key"
+            class="dc-item"
+            @click="runDocAction(item.key)"
+          >{{ item.label }}<span v-if="item.hk" class="dc-hk">{{ item.hk }}</span></div>
+        </div>
+      </div>
+      <div class="dc-item has-sub">粘贴为…
+        <div class="dc-sub">
+          <div
+            v-for="item in PASTE_AS"
+            :key="item.key"
+            class="dc-item"
+            @click="runDocAction(item.key)"
+          >{{ item.label }}<span v-if="item.hk" class="dc-hk">{{ item.hk }}</span></div>
+        </div>
+      </div>
+      <div class="dc-sep" />
+
+      <div class="dc-item has-sub">内联样式
+        <div class="dc-sub">
+          <div
+            v-for="item in INLINE_ACTIONS"
+            :key="item.key"
+            class="dc-item"
+            @click="runDocAction(item.key)"
+          ><span v-if="item.ic" class="dc-ic">{{ item.ic }}</span>{{ item.label }}<span v-if="item.hk" class="dc-hk">{{ item.hk }}</span></div>
+        </div>
+      </div>
+      <div class="dc-item has-sub">段落
+        <div class="dc-sub">
+          <div
+            v-for="item in PARAGRAPH_ACTIONS"
+            :key="item.key"
+            class="dc-item"
+            @click="runDocAction(item.key)"
+          >{{ item.label }}<span v-if="item.hk" class="dc-hk">{{ item.hk }}</span></div>
+        </div>
+      </div>
+      <div class="dc-item has-sub">插入
+        <div class="dc-sub">
+          <div
+            v-for="item in INSERT_ACTIONS"
+            :key="item.key"
+            class="dc-item"
+            @click="runDocAction(item.key)"
+          >{{ item.label }}<span v-if="item.hk" class="dc-hk">{{ item.hk }}</span></div>
+        </div>
       </div>
     </div>
   </div>
@@ -770,6 +1096,101 @@ defineExpose({ focusLine, buildExportHtml, openFind })
 
 .editor-host :deep(.cm-editor) {
   height: 100%;
+}
+
+/* 专注模式：只让当前行保持正常亮度 */
+.editor-host :deep(.cm-editor.focus-mode .cm-line) {
+  opacity: .32;
+  transition: opacity .14s;
+}
+.editor-host :deep(.cm-editor.focus-mode .cm-activeLine) {
+  opacity: 1;
+}
+.editor-host :deep(.cm-editor.typewriter-mode .cm-cursor) {
+  border-left-width: 2px;
+}
+
+/* 文档右键菜单 */
+/* 单列紧凑菜单：一级项固定几行，子菜单 hover 向右展开（贴近右边缘时向左） */
+.doc-ctx {
+  position: fixed;
+  z-index: 320;
+  width: 224px;
+  overflow: visible; /* 子菜单要能溢出父容器，不能被裁掉 */
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 12px 32px rgba(10, 15, 22, .14), 0 2px 8px rgba(10, 15, 22, .06);
+  user-select: none;
+}
+.doc-ctx .dc-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 5px;
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.doc-ctx .dc-item:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.doc-ctx .dc-hk {
+  margin-left: auto;
+  padding-left: 14px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-4);
+}
+.doc-ctx .dc-ic {
+  display: inline-flex;
+  width: 16px;
+  margin-right: 4px;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-4);
+}
+.doc-ctx .dc-item.has-sub::after {
+  content: "›";
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink-4);
+}
+.doc-ctx .dc-sub {
+  display: none;
+  position: absolute;
+  left: calc(100% - 4px);
+  top: -5px;
+  width: 214px;
+  max-height: min(440px, calc(100vh - 24px));
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 12px 32px rgba(10, 15, 22, .14), 0 2px 8px rgba(10, 15, 22, .06);
+}
+.doc-ctx .dc-item.has-sub:hover > .dc-sub { display: block; }
+.doc-ctx.flip .dc-sub { left: auto; right: calc(100% - 4px); }
+/* 底部两个分组的子菜单向上展开，避免超出窗口 */
+.doc-ctx > .dc-item.has-sub:nth-last-child(-n + 3) > .dc-sub {
+  top: auto;
+  bottom: -5px;
+}
+.doc-ctx .dc-sep {
+  height: 1px;
+  margin: 4px 5px;
+  background: var(--line-soft);
 }
 
 .md-preview {
@@ -889,6 +1310,25 @@ defineExpose({ focusLine, buildExportHtml, openFind })
   max-height: 100%;
   border-radius: 8px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+
+/* Mermaid 放大层：SVG 自带内联 max-width / width，必须 !important 才能等比放大 */
+.zoom-mask .zoom-svg {
+  max-width: calc(100vw - 88px);
+  max-height: calc(100vh - 88px);
+  overflow: auto;
+  padding: 24px;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  cursor: default;
+}
+
+.zoom-mask .zoom-svg :deep(svg) {
+  display: block;
+  max-width: none !important;
+  width: min(90vw, 1400px) !important;
+  height: auto !important;
 }
 
 .md-preview :deep(table) {
