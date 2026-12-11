@@ -92,6 +92,13 @@ export interface AppSettings {
   keybindings: Keybindings
 }
 
+/** 开机自启的系统真实状态；设置页据此显示支持情况与当前是否已加入启动项 */
+export interface AutoLaunchState {
+  supported: boolean
+  enabled: boolean
+  tip: string
+}
+
 export type WorkspaceNodeType = 'dir' | 'file'
 
 /** 工作区目录树节点，relPath 用 / 分隔，仅用于展示与排序，不是身份 */

@@ -22,6 +22,7 @@ import {
   settingsFilePath,
   type AppSettings
 } from './settings'
+import { readAutoLaunchState, writeAutoLaunch } from './autoLaunch'
 import { registerWorkspaceIpc } from './workspace'
 import { registerNotesIpc } from './notes'
 import { registerSearchIpc } from './search'
@@ -210,8 +211,17 @@ app.whenReady().then(() => {
   initZoom()
   win = createWindow()
 
+  // 启动时按配置对齐系统启动项：用户可能在系统设置里手动改过，
+  // 开发模式下保存的自启配置也要等打包后第一次启动才真正生效。
+  const settings = loadSettings()
+  try {
+    writeAutoLaunch(settings.autoLaunch)
+  } catch (err) {
+    console.warn('同步开机自启状态失败', err)
+  }
+
   // 根据设置决定是否创建托盘
-  const { closeBehavior } = loadSettings()
+  const { closeBehavior } = settings
   if (closeBehavior === 'minimize') {
     createTray() // 只有最小化到托盘模式才创建托盘
   }
@@ -431,12 +441,19 @@ function registerIpc() {
   ipcMain.handle('settings:get', () => loadSettings())
 
   ipcMain.handle('settings:set', async (_e, patch: Partial<AppSettings>) => {
+    // 开机自启不能只写配置文件：先改系统登录项，成功后再落盘。
+    // 写系统失败就抛错，渲染层据此回滚开关，避免界面显示「开」而系统里其实没生效。
+    if (patch && typeof patch.autoLaunch === 'boolean') {
+      writeAutoLaunch(patch.autoLaunch)
+    }
     const next = await saveSettings(patch)
     if (win) win.webContents.send('settings:changed', next)
     return next
   })
 
   ipcMain.handle('settings:path', () => settingsFilePath())
+
+  ipcMain.handle('settings:autoLaunchState', () => readAutoLaunchState())
 
   /**
    * 会话快照落盘（记住上次停在哪个模块、哪篇笔记、第几行）。

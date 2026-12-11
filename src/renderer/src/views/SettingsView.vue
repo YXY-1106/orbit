@@ -50,7 +50,7 @@ function selectPane(key: string) {
 function closeSettings() {
   emit('close')
 }
-import type { AppSettings } from '../../../preload'
+import type { AppSettings, AutoLaunchState } from '../../../preload'
 import {
   DEFAULT_KEYBINDINGS,
   KEYBINDING_ACTIONS,
@@ -107,12 +107,16 @@ const settings = ref<AppSettings>({
   keybindings: { ...DEFAULT_KEYBINDINGS },
 })
 
+/** 开机自启的系统真实状态：决定开关下方显示什么说明 */
+const autoLaunchState = ref<AutoLaunchState>({ supported: true, enabled: false, tip: '' })
+
 let offChanged: (() => void) | null = null
 /** 设置页自己吃键盘：打开期间把全局快捷键挂起，录制时也不会误触发别的动作 */
 let releaseKeys: (() => void) | null = null
 
 onMounted(async () => {
   settings.value = await window.orbit.settings.get()
+  await refreshAutoLaunchState()
   offChanged = window.orbit.settings.onChanged((s) => {
     settings.value = s
   })
@@ -143,6 +147,26 @@ function onSettingsKeydown(e: KeyboardEvent) {
 /** 通用保存函数：所有设置项都走这里，选了就立即存 */
 async function save(patch: Partial<AppSettings>) {
   settings.value = await window.orbit.settings.set(patch)
+}
+
+/** 读取系统启动项的真实状态；开发模式下会给出「打包后生效」的提示 */
+async function refreshAutoLaunchState(): Promise<void> {
+  autoLaunchState.value = await window.orbit.settings.autoLaunchState()
+}
+
+/**
+ * 开机自启：主进程写系统登录项失败会抛错，这里保持开关原状并提示，
+ * 不让界面显示「开」但系统里其实没生效。
+ */
+async function toggleAutoLaunch(): Promise<void> {
+  const next = !settings.value.autoLaunch
+  try {
+    await save({ autoLaunch: next })
+    await refreshAutoLaunchState()
+  } catch (err) {
+    console.warn('设置开机自启失败', err)
+    showToast('设置开机自启失败，请检查系统权限')
+  }
 }
 
 /** 应用主题到 DOM，通过 HTML 根元素的 data-theme 属性切换 CSS 变量 */
@@ -629,10 +653,10 @@ function openDevTools(): void {
       </div>
 
       <div class="srow">
-        <div class="sk">开机自动启动</div>
+        <div class="sk">开机自动启动<div class="sd">{{ autoLaunchState.tip }}</div></div>
         <div class="sv">
           <div class="toggle" :class="{ on: settings.autoLaunch }"
-            @click="save({ autoLaunch: !settings.autoLaunch })"></div>
+            @click="toggleAutoLaunch"></div>
         </div>
       </div>
     </div>

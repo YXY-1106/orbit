@@ -259,9 +259,10 @@ const previewTheme = EditorView.theme({
     width: '22px',
     height: '24px'
   },
-  // 底部加行：贴着表格本体的下边缘（下方 24px 是控件槽位、再往下 14px 是块间距）
+  // 底部加行：放在表格下方留白里，和最后一行留出 10px 间隔。
+  // 之前 bottom 24px 会压在最后一行下边框上，看起来像和表格重叠。
   '.cm-lp-table-add-row': {
-    bottom: '24px',
+    bottom: '8px',
     left: '0',
     right: '26px',
     margin: '0 auto',
@@ -310,6 +311,47 @@ const previewTheme = EditorView.theme({
   '.cm-lp-table-menu-sep': { height: '1px', margin: '5px 4px', background: 'var(--line)' },
   // 菜单的目标单元格：菜单会盖住表格一部分，圈出来才知道改的是哪一格
   '.cm-lp-table .is-target': { boxShadow: 'inset 0 0 0 1.5px var(--ink-3)' },
+  // 多单元格选区：浅灰底 + 内描边，和光标目标格区分开
+  '.cm-lp-table td.is-selected, .cm-lp-table th.is-selected': {
+    background: 'var(--hover)',
+    boxShadow: 'inset 0 0 0 1px var(--ink-4)',
+    color: 'var(--ink)'
+  },
+  '.cm-lp-table td.is-selected.is-target, .cm-lp-table th.is-selected.is-target': {
+    boxShadow: 'inset 0 0 0 2px var(--ink-3)'
+  },
+  // 右键菜单挂在 body 上（fixed 定位），避免被编辑器滚动区裁切
+  '.cm-lp-ctx': {
+    position: 'fixed',
+    zIndex: '60',
+    minWidth: '176px',
+    maxHeight: '70vh',
+    overflowY: 'auto',
+    padding: '5px',
+    border: '1px solid var(--line)',
+    borderRadius: '8px',
+    background: 'var(--paper)',
+    boxShadow: '0 8px 24px rgba(10, 15, 22, 0.14), 0 2px 6px rgba(10, 15, 22, 0.08)'
+  },
+  '.cm-lp-ctx-head': { padding: '4px 8px 5px', fontSize: '11px', color: 'var(--ink-4)' },
+  '.cm-lp-ctx-item': {
+    display: 'block',
+    width: '100%',
+    padding: '5px 8px',
+    border: '0',
+    borderRadius: '4px',
+    background: 'transparent',
+    color: 'var(--ink-2)',
+    fontSize: '12px',
+    fontFamily: 'var(--font-sans)',
+    textAlign: 'left',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap'
+  },
+  '.cm-lp-ctx-item:hover:not(:disabled)': { background: 'var(--hover)', color: 'var(--ink)' },
+  '.cm-lp-ctx-item:disabled': { color: 'var(--ink-4)', cursor: 'default' },
+  '.cm-lp-ctx-item.danger': { color: 'var(--danger)' },
+  '.cm-lp-ctx-sep': { height: '1px', margin: '5px 4px', background: 'var(--line)' },
   '.cm-lp-table table': { borderCollapse: 'collapse', width: '100%', fontSize: 'var(--md-table-size)' },
   // 空白行没有文字撑高，只有 padding 时显得很扁；给单元格一个最小高度，
   // 新增行和已有行的观感才一致。
@@ -2110,6 +2152,18 @@ function joinRows(rows: string[][]): string {
   return rows.map((cells) => `| ${cells.join(' | ')} |`).join('\n')
 }
 
+/** 剪贴板：优先走 Electron 主进程 API，浏览器环境退回 navigator.clipboard */
+async function writeTableClipboard(text: string): Promise<void> {
+  if (window.orbit?.clipboard?.writeText) return window.orbit.clipboard.writeText(text)
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text)
+}
+
+async function readTableClipboard(): Promise<string> {
+  if (window.orbit?.clipboard?.readText) return window.orbit.clipboard.readText()
+  if (navigator.clipboard?.readText) return navigator.clipboard.readText()
+  return ''
+}
+
 function renderTable(rows: string[], baseDir: string): string {
   const header = splitRow(rows[0])
   const delimiter = splitRow(rows[1])
@@ -2217,10 +2271,94 @@ type TableAction =
   | 'alignRight'
   | 'alignNone'
   | 'deleteTable'
+  | 'copyTable'
+  | 'clearTable'
   | 'editSource'
+
+/** 表格单元格坐标：row 是源码行号（0 表头、1 分隔行、2 起数据行） */
+interface TableCellCoord { row: number; col: number }
+
+/** 选中的矩形区域：anchor/focus 用来记录拖拽方向，row/col 范围用来批量操作 */
+interface TableCellSelection {
+  anchor: TableCellCoord
+  focus: TableCellCoord
+  rowFrom: number
+  rowTo: number
+  colFrom: number
+  colTo: number
+}
+
+/** 右键菜单里的单元格操作：除了改内容，剪贴板动作在组件里单独处理 */
+type TableCellAction =
+  | 'clearCells'
+  | 'deleteCells'
+  | 'formatBold'
+  | 'formatItalic'
+  | 'formatStrike'
+  | 'formatHighlight'
+  | 'formatClear'
 
 /** 工具栏里的对齐操作：改分隔行对应列的标记，不影响单元格内容 */
 type TableAlign = 'left' | 'center' | 'right' | 'none'
+
+/** 表格里真正有 DOM 单元格的源码行：表头 + 数据行，跳过分隔行 */
+function tableCellRows(rowCount: number): number[] {
+  return [0, ...Array.from({ length: Math.max(0, rowCount - 2) }, (_, i) => i + 2)]
+}
+
+/** 把拖拽起点/终点规整成矩形，并把列号夹在现有表格范围内 */
+function normalizeCellSelection(
+  anchor: TableCellCoord,
+  focus: TableCellCoord,
+  rowCount: number,
+  colCount: number
+): TableCellSelection {
+  const rows = tableCellRows(rowCount)
+  const ai = Math.max(0, rows.indexOf(anchor.row))
+  const bi = Math.max(0, rows.indexOf(focus.row))
+  const lo = Math.min(ai, bi)
+  const hi = Math.max(ai, bi)
+  const maxCol = Math.max(0, colCount - 1)
+  return {
+    anchor,
+    focus,
+    rowFrom: rows[lo] ?? 0,
+    rowTo: rows[hi] ?? 0,
+    colFrom: Math.max(0, Math.min(anchor.col, focus.col, maxCol)),
+    colTo: Math.min(maxCol, Math.max(anchor.col, focus.col))
+  }
+}
+
+/** 给单个单元格套 / 脱行内 Markdown 标记；clear 会剥掉常见格式 */
+function formatCellText(text: string, action: TableCellAction): string {
+  if (action === 'clearCells' || action === 'deleteCells') return text
+  const markers: Partial<Record<TableCellAction, string>> = {
+    formatBold: '**',
+    formatItalic: '*',
+    formatStrike: '~~',
+    formatHighlight: '=='
+  }
+  if (action === 'formatClear') {
+    return text
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\(([^)]*)\)/g, '$1')
+      .replace(/==([^=]+)==/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .replace(/<\/?(?:sup|sub|mark)>/g, '')
+  }
+  const marker = markers[action]
+  if (!marker) return text
+  const raw = text.trim()
+  if (!raw) return text
+  // 已经套了同一种标记就脱掉，重复点不会越套越厚
+  if (raw.startsWith(marker) && raw.endsWith(marker) && raw.length > marker.length * 2) {
+    return raw.slice(marker.length, -marker.length)
+  }
+  return `${marker}${raw}${marker}`
+}
 
 /**
  * 按现有分隔标记生成新的对齐标记。
@@ -2240,16 +2378,11 @@ function alignmentMarker(cell: string | undefined, align: TableAlign): string {
 type TableMenuItem = [label: string, action: TableAction, enabled: boolean]
 
 /**
- * 按目标单元格算出菜单内容（分四组：插入 / 删除 / 移动 / 出口）。
- * 参数 row：目标在源码里的行号（0 表头、1 分隔行、2 起才是数据行）；
- * 参数 col：目标列号；rowCount / colCount：当前行列数，用来判断能不能删、能不能移。
+ * 「更多」菜单的内容。
+ * 删除 / 移动 / 对齐已经有顶部工具条，这里不再重复；换成插入、复制、清空与源码出口。
+ * 参数 row：目标在源码里的行号（0 表头、1 分隔行、2 起才是数据行）。
  */
-function tableMenuGroups(
-  row: number,
-  col: number,
-  rowCount: number,
-  colCount: number
-): TableMenuItem[][] {
+function tableMenuGroups(row: number): TableMenuItem[][] {
   return [
     [
       ['上方插入行', 'rowAbove', row >= 2],
@@ -2258,16 +2391,10 @@ function tableMenuGroups(
       ['右侧插入列', 'colRight', true]
     ],
     [
-      ['删除本行', 'removeRow', row >= 2 && rowCount > 2],
-      ['删除本列', 'removeCol', colCount > 1]
+      ['复制表格', 'copyTable', true],
+      ['清空整表内容', 'clearTable', true]
     ],
-    [
-      ['上移本行', 'moveRowUp', row >= 3],
-      ['下移本行', 'moveRowDown', row >= 2 && row < rowCount - 1],
-      ['左移本列', 'moveColLeft', col > 0],
-      ['右移本列', 'moveColRight', col < colCount - 1]
-    ],
-    // 需要手写对齐、合并这类 Markdown 细节时的出口：退回源码视图
+    // 需要手写 Markdown 细节时的出口：退回源码视图
     [['编辑源码', 'editSource', true]]
   ]
 }
@@ -2487,7 +2614,11 @@ function focusCell(view: EditorView, tableFrom: number, row: number, col: number
  */
 let activeTableFrom: number | null = null
 let activeTableTarget: { row: number; col: number } | null = null
+/** 多单元格选区同样跨 widget 重建保留，右键菜单与工具栏都按它工作 */
+let activeTableSelection: TableCellSelection | null = null
 let closeActiveTableToolbar: (() => void) | null = null
+/** 右键菜单挂在 body 上，模块级引用用于在点击别处 / 滚动时收起 */
+let closeTableContextMenu: (() => void) | null = null
 
 /** 点击表格外后收起工具栏 */
 function dismissActiveTableToolbar(): void {
@@ -2510,6 +2641,8 @@ function installTableToolbarDismiss(): void {
     (e) => {
       const target = e.target
       if (!(target instanceof HTMLElement)) return
+      // 右键菜单自己的按钮由 makeButton 遮挡事件，点它不是「点到别处」
+      if (!target.closest('.cm-lp-ctx')) closeTableContextMenu?.()
       // 工具条和表格本体内部的点击都不算失焦；点别的表格时先关掉旧工具条，
       // 随后新表格自己的 mousedown 会把自己设为选中态。
       if (target.closest('.cm-lp-table.is-active')) return
@@ -2517,6 +2650,11 @@ function installTableToolbarDismiss(): void {
     },
     true
   )
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeTableContextMenu?.()
+  })
+  window.addEventListener('scroll', () => closeTableContextMenu?.(), true)
+  window.addEventListener('resize', () => closeTableContextMenu?.())
 }
 
 /**
@@ -2529,6 +2667,9 @@ function installTableToolbarDismiss(): void {
  * 拖拽重排行列仍不做（需要一套拖拽命中模型，菜单里的移动已经覆盖需求）。
  */
 class TableWidget extends WidgetType {
+  /** 右键菜单挂在 body 上，组件退出时必须一起清掉，避免残留浮层 */
+  private contextMenu: HTMLElement | null = null
+
   constructor(
     readonly html: string,
     readonly from: number,
@@ -2543,6 +2684,14 @@ class TableWidget extends WidgetType {
     return other.html === this.html && other.from === this.from && other.to === this.to
   }
 
+  destroy(): void {
+    if (this.contextMenu) {
+      this.contextMenu.remove()
+      this.contextMenu = null
+      closeTableContextMenu = null
+    }
+  }
+
   /**
    * 增删 / 移动行列：把表格当成单元格矩阵改完，再整块写回文档。
    * 参数 row / col：目标单元格（源码行号与列号），只有按位置操作的动作才用得到。
@@ -2554,6 +2703,13 @@ class TableWidget extends WidgetType {
     if (action === 'editSource') {
       commitCellEdit(view, this.from, null)
       view.dispatch({ selection: { anchor: this.from } })
+      view.focus()
+      return
+    }
+
+    // 「复制表格」只写剪贴板，不动文档，也不该让工具栏失焦
+    if (action === 'copyTable') {
+      void writeTableClipboard(this.rows.join('\n'))
       view.focus()
       return
     }
@@ -2585,6 +2741,10 @@ class TableWidget extends WidgetType {
     switch (action) {
       case 'addRow':
         grid.push(blankRow())
+        break
+      case 'clearTable':
+        // 分隔行必须保留合法标记，否则整张表会退化成普通文本
+        grid.forEach((cells, i) => { if (i !== 1) cells.fill('') })
         break
       case 'addCol':
         // 分隔行（第 1 行）必须写合法对齐标记：一视同仁 push('') 会得到 `|  |`，
@@ -2696,6 +2856,105 @@ class TableWidget extends WidgetType {
     closeCellEditor()
   }
 
+  /** 选区覆盖到的所有单元格坐标（跳过分隔行） */
+  private cellsIn(range: TableCellSelection): TableCellCoord[] {
+    const result: TableCellCoord[] = []
+    for (const row of tableCellRows(this.rows.length)) {
+      if (row < range.rowFrom || row > range.rowTo) continue
+      for (let col = range.colFrom; col <= range.colTo; col++) {
+        if (col < (splitRow(this.rows[0] ?? '').length)) result.push({ row, col })
+      }
+    }
+    return result
+  }
+
+  /** 右键菜单里的批量操作：一次 dispatch 写完所有格子，选区保持高亮 */
+  private applyCellAction(view: EditorView, action: TableCellAction, range: TableCellSelection): void {
+    const grid = this.rows.map((line) => splitRow(line))
+    this.flushCellEditor(grid)
+
+    if (action === 'deleteCells') {
+      // Markdown 表格必须保持矩形：每个选中行都把选中的格子删掉，右侧整体左移，末尾补空格。
+      const removed = new Set<number>()
+      for (let c = range.colFrom; c <= range.colTo; c++) removed.add(c)
+      for (const row of tableCellRows(this.rows.length)) {
+        if (row < range.rowFrom || row > range.rowTo || !grid[row]) continue
+        grid[row] = [...grid[row].filter((_, i) => !removed.has(i)), ...new Array(removed.size).fill('')]
+      }
+    } else {
+      for (const { row, col } of this.cellsIn(range)) {
+        const cells = grid[row]
+        if (!cells || col >= cells.length) continue
+        cells[col] = action === 'clearCells' ? '' : formatCellText(cells[col], action)
+      }
+    }
+
+    activeTableFrom = this.from
+    activeTableSelection = range
+    activeTableTarget = { row: range.focus.row, col: range.focus.col }
+    view.dispatch({ changes: { from: this.from, to: this.to, insert: joinRows(grid) } })
+    view.focus()
+  }
+
+  /** 复制选区：TSV 布局，粘到表格/Excel 都能对上行列 */
+  private copySelection(view: EditorView, range: TableCellSelection): void {
+    const lines: string[] = []
+    for (const row of tableCellRows(this.rows.length)) {
+      if (row < range.rowFrom || row > range.rowTo) continue
+      const cells: string[] = []
+      for (let col = range.colFrom; col <= range.colTo; col++) {
+        // 正在编辑的格子以输入框为准，避免复制到的还是上一次提交前的内容
+        const input = cellEditor?.input
+        cells.push(
+          input && Number(input.dataset.row) === row && Number(input.dataset.col) === col
+            ? normalizeCellText(input.value)
+            : cellSourceText(view, this.from, row, col)
+        )
+      }
+      lines.push(cells.join('\t'))
+    }
+    void writeTableClipboard(lines.join('\n'))
+  }
+
+  /** 粘贴：从选区左上角开始铺开；单选格时按剪贴板内容自动扩展区域 */
+  private async pasteSelection(view: EditorView, range: TableCellSelection): Promise<void> {
+    const text = await readTableClipboard()
+    if (!text) return
+    const lines = text.replace(/\r/g, '').split('\n')
+    const widths = lines.map((line) => line.split('\t').length)
+    const single = range.rowFrom === range.rowTo && range.colFrom === range.colTo
+    const rowNumbers = tableCellRows(this.rows.length)
+    const endRow = single
+      ? rowNumbers[Math.min(rowNumbers.indexOf(range.rowFrom) + lines.length - 1, rowNumbers.length - 1)] ?? range.rowTo
+      : range.rowTo
+    const endCol = single
+      ? Math.min(range.colFrom + Math.max(0, ...widths) - 1, (splitRow(this.rows[0] ?? '').length || 1) - 1)
+      : range.colTo
+
+    const grid = this.rows.map((line) => splitRow(line))
+    this.flushCellEditor(grid)
+    lines.forEach((line, i) => {
+      const row = rowNumbers[rowNumbers.indexOf(range.rowFrom) + i]
+      if (row == null || row > endRow) return
+      line.split('\t').forEach((value, j) => {
+        const col = range.colFrom + j
+        if (col <= endCol && col < (grid[row]?.length ?? 0)) grid[row][col] = normalizeCellText(value)
+      })
+    })
+
+    const next: TableCellSelection = {
+      ...range,
+      rowTo: endRow,
+      colTo: endCol,
+      focus: { row: endRow, col: endCol }
+    }
+    activeTableFrom = this.from
+    activeTableSelection = next
+    activeTableTarget = { row: endRow, col: endCol }
+    view.dispatch({ changes: { from: this.from, to: this.to, insert: joinRows(grid) } })
+    view.focus()
+  }
+
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement('div')
     wrap.className = 'cm-lp-table'
@@ -2735,6 +2994,49 @@ class TableWidget extends WidgetType {
      * 菜单里的行操作全部置灰，看起来就是「点了 ⋯ 却改错了格 / 操作失败」。
      */
     let pinned = false
+
+    /** 多单元格选区：拖拽起点 + 当前矩形，同样跨 widget 重建保存 */
+    let selection: TableCellSelection | null = null
+    let selectionAnchor: TableCellCoord | null = null
+    const cellAt = (coord: TableCellCoord): HTMLElement | null =>
+      scroll.querySelector<HTMLElement>(`[data-cell="${coord.row}:${coord.col}"]`)
+    const coordOf = (cell: HTMLElement): TableCellCoord | null => {
+      const raw = cell.dataset.cell
+      if (!raw) return null
+      const [row, col] = raw.split(':').map(Number)
+      return Number.isFinite(row) && Number.isFinite(col) ? { row, col } : null
+    }
+    const paintSelection = (): void => {
+      scroll.querySelectorAll('.is-selected').forEach((el) => el.classList.remove('is-selected'))
+      if (!selection) return
+      for (const coord of this.cellsIn(selection)) cellAt(coord)?.classList.add('is-selected')
+    }
+    /** 选中单个格子或一段矩形；focus 决定工具条和右键操作的目标格 */
+    const selectCells = (
+      anchor: TableCellCoord,
+      focus: TableCellCoord,
+      updateToolbar = true
+    ): void => {
+      selection = normalizeCellSelection(anchor, focus, rowCount, colCount)
+      selectionAnchor = anchor
+      activeTableFrom = this.from
+      activeTableSelection = selection
+      targetRow = focus.row
+      targetCol = focus.col
+      targetCell = cellAt(focus)
+      pinned = true
+      paintSelection()
+      if (updateToolbar) {
+        renderToolbar()
+        showToolbar()
+      }
+    }
+    const clearSelection = (): void => {
+      selection = null
+      selectionAnchor = null
+      activeTableSelection = null
+      paintSelection()
+    }
 
     /**
      * 控件按钮统一初始化。
@@ -2779,17 +3081,20 @@ class TableWidget extends WidgetType {
         closeActiveTableToolbar = null
         activeTableFrom = null
         activeTableTarget = null
+        activeTableSelection = null
       }
     }
     const showToolbar = (): void => {
+      // 拖拽多选时每次移动都会改目标，但只有首次激活才改变块高度；
+      // 每次都 requestMeasure 会让 widget 在中途重建，后续 mousemove 就落在旧 DOM 上。
+      const wasActive = wrap.classList.contains('is-active')
       if (closeActiveTableToolbar && closeActiveTableToolbar !== hideToolbar) closeActiveTableToolbar()
       activeTableFrom = this.from
       activeTableTarget = { row: targetRow, col: targetCol }
       closeActiveTableToolbar = hideToolbar
       wrap.classList.add('is-active')
       toolbar.setAttribute('aria-hidden', 'false')
-      // 先加类再重测：CM6 要把新增的上内边距算进这一块的高度
-      if (view.dom.isConnected) view.requestMeasure()
+      if (!wasActive && view.dom.isConnected) view.requestMeasure()
     }
 
     const toolbar = document.createElement('div')
@@ -2857,11 +3162,19 @@ class TableWidget extends WidgetType {
       )
     }
     renderToolbar()
-    // 切换表格/笔记时，同一位置的 widget 会重建；按模块级状态恢复展开和操作目标
+    // 切换表格/笔记时，同一位置的 widget 会重建；按模块级状态恢复展开、目标和多格选区
     if (activeTableFrom === this.from && activeTableTarget) {
       targetRow = activeTableTarget.row
       targetCol = activeTableTarget.col
       pinned = true
+      if (activeTableFrom === this.from && activeTableSelection) {
+        selection = activeTableSelection
+        selectionAnchor = activeTableSelection.anchor
+        paintSelection()
+        targetRow = activeTableSelection.focus.row
+        targetCol = activeTableSelection.focus.col
+        targetCell = cellAt(activeTableSelection.focus)
+      }
       renderToolbar()
       showToolbar()
     }
@@ -2903,7 +3216,7 @@ class TableWidget extends WidgetType {
       head.textContent = `表格操作 · ${targetLabel()}`
       menu.append(head)
 
-      tableMenuGroups(targetRow, targetCol, rowCount, colCount).forEach((items, index) => {
+      tableMenuGroups(targetRow).forEach((items, index) => {
         if (index > 0) {
           const sep = document.createElement('div')
           sep.className = 'cm-lp-table-menu-sep'
@@ -2929,6 +3242,136 @@ class TableWidget extends WidgetType {
 
     more.addEventListener('click', () => (menu.hidden ? openMenu() : closeMenu()))
 
+    /**
+     * 右键菜单：挂在 body 上用 fixed 定位，避免被编辑器的滚动区裁切。
+     * 单格显示行列 / 对齐 / 清空；多格显示批量清空、删除、剪贴板与文本格式。
+     */
+    const ctx = document.createElement('div')
+    ctx.className = 'cm-lp-ctx'
+    ctx.hidden = true
+    document.body.append(ctx)
+    this.contextMenu = ctx
+
+    const closeCtx = (): void => {
+      ctx.hidden = true
+      if (closeTableContextMenu === closeCtx) closeTableContextMenu = null
+    }
+    closeTableContextMenu = closeCtx
+
+    const ctxSep = (): HTMLDivElement => {
+      const sep = document.createElement('div')
+      sep.className = 'cm-lp-ctx-sep'
+      return sep
+    }
+    const ctxButton = (
+      label: string,
+      run: () => void,
+      danger = false
+    ): HTMLButtonElement => {
+      const button = makeButton(`cm-lp-ctx-item${danger ? ' danger' : ''}`, label, label)
+      // 菜单项本身文字已经说明功能，不再叠一层 tooltip
+      button.removeAttribute('data-tip')
+      button.addEventListener('click', () => {
+        closeCtx()
+        run()
+      })
+      return button
+    }
+    const ctxHead = (text: string): HTMLDivElement => {
+      const head = document.createElement('div')
+      head.className = 'cm-lp-ctx-head'
+      head.textContent = text
+      return head
+    }
+    // widget 可能在拖拽途中因 requestMeasure 重建，右键时以模块级选区为准，
+    // 否则事件落在的实例可能还拿着重建前的局部状态。
+    const currentSelection = (): TableCellSelection | null =>
+      activeTableFrom === this.from && activeTableSelection ? activeTableSelection : selection
+    const inSelection = (coord: TableCellCoord): boolean => {
+      const current = currentSelection()
+      return (
+        !!current &&
+        coord.row !== 1 &&
+        coord.row >= current.rowFrom &&
+        coord.row <= current.rowTo &&
+        coord.col >= current.colFrom &&
+        coord.col <= current.colTo
+      )
+    }
+
+    const openCtx = (e: MouseEvent, coord: TableCellCoord): void => {
+      closeMenu()
+      if (!inSelection(coord)) selectCells(coord, coord)
+      const range = currentSelection() ?? normalizeCellSelection(coord, coord, rowCount, colCount)
+      const isMulti = range.rowFrom !== range.rowTo || range.colFrom !== range.colTo
+      ctx.textContent = ''
+
+      if (isMulti) {
+        const count = this.cellsIn(range).length
+        ctx.append(ctxHead(`已选 ${count} 个单元格`))
+        ctx.append(ctxButton('清空选中单元格', () => this.applyCellAction(view, 'clearCells', range)))
+        ctx.append(ctxButton('删除选中单元格', () => this.applyCellAction(view, 'deleteCells', range), true))
+        ctx.append(ctxSep())
+        ctx.append(ctxButton('复制', () => this.copySelection(view, range)))
+        ctx.append(ctxButton('粘贴', () => { void this.pasteSelection(view, range) }))
+        ctx.append(ctxButton('剪切', () => {
+          this.copySelection(view, range)
+          this.applyCellAction(view, 'clearCells', range)
+        }))
+        ctx.append(ctxSep())
+        ctx.append(ctxHead('文本格式'))
+        ctx.append(ctxButton('加粗', () => this.applyCellAction(view, 'formatBold', range)))
+        ctx.append(ctxButton('倾斜', () => this.applyCellAction(view, 'formatItalic', range)))
+        ctx.append(ctxButton('删除线', () => this.applyCellAction(view, 'formatStrike', range)))
+        ctx.append(ctxButton('高亮', () => this.applyCellAction(view, 'formatHighlight', range)))
+        ctx.append(ctxButton('清除格式', () => this.applyCellAction(view, 'formatClear', range)))
+      } else {
+        const target = { row: range.focus.row, col: range.focus.col }
+        ctx.append(ctxHead(`单元格 · ${targetLabel()}`))
+        ctx.append(ctxHead('行 / 列'))
+        const insertAbove = ctxButton('上方插入行', () => this.applyAction(view, 'rowAbove', target.row, target.col))
+        insertAbove.disabled = target.row < 2
+        ctx.append(insertAbove)
+        ctx.append(ctxButton('下方插入行', () => this.applyAction(view, 'rowBelow', target.row, target.col)))
+        ctx.append(ctxButton('左侧插入列', () => this.applyAction(view, 'colLeft', target.row, target.col)))
+        ctx.append(ctxButton('右侧插入列', () => this.applyAction(view, 'colRight', target.row, target.col)))
+        ctx.append(ctxSep())
+        ctx.append(ctxHead('对齐'))
+        ctx.append(ctxButton('左对齐', () => this.applyAction(view, 'alignLeft', target.row, target.col)))
+        ctx.append(ctxButton('居中对齐', () => this.applyAction(view, 'alignCenter', target.row, target.col)))
+        ctx.append(ctxButton('右对齐', () => this.applyAction(view, 'alignRight', target.row, target.col)))
+        ctx.append(ctxButton('清除对齐', () => this.applyAction(view, 'alignNone', target.row, target.col)))
+        ctx.append(ctxSep())
+        ctx.append(ctxButton('清空当前单元格', () => this.applyCellAction(view, 'clearCells', range)))
+        ctx.append(ctxButton('复制', () => this.copySelection(view, range)))
+        ctx.append(ctxButton('粘贴', () => { void this.pasteSelection(view, range) }))
+      }
+
+      ctx.hidden = false
+      const rect = ctx.getBoundingClientRect()
+      const pad = 8
+      const left = Math.max(pad, Math.min(e.clientX, window.innerWidth - rect.width - pad))
+      const top = Math.max(pad, Math.min(e.clientY, window.innerHeight - rect.height - pad))
+      ctx.style.left = `${left}px`
+      ctx.style.top = `${top}px`
+    }
+
+    wrap.addEventListener('contextmenu', (e) => {
+      const target = e.target as HTMLElement | null
+      if (
+        target?.closest(
+          '.cm-lp-table-toolbar, .cm-lp-table-more, .cm-lp-table-add, .cm-lp-table-menu'
+        )
+      ) return
+      const cell = target?.closest<HTMLElement>('td, th')
+      if (!cell) return
+      e.preventDefault()
+      e.stopPropagation()
+      const coord = coordOf(cell)
+      if (!coord) return
+      openCtx(e, coord)
+    })
+
     wrap.append(toolbar, more, addCol, addRow, menu)
 
     // 记录悬停目标：只更新不清空，鼠标移向按钮时目标保持不变。
@@ -2950,6 +3393,8 @@ class TableWidget extends WidgetType {
     })
 
     wrap.addEventListener('mousedown', (e) => {
+      // 右键交给 contextmenu 处理；这里若也按左键逻辑走，会先把多选收成单格
+      if (e.button !== 0) return
       const target = e.target as HTMLElement | null
 
       // 控件自己的 mousedown 已经 preventDefault，这里直接放过；
@@ -2972,10 +3417,10 @@ class TableWidget extends WidgetType {
         return
       }
 
-      // 点在单元格上：就地编辑这一格。
+      // 点在单元格上：先选中，松开时再判断是「单击进入编辑」还是「拖拽多选」。
       // 以前是把光标 dispatch 进表格源码，但块组件一旦被选区碰到就不渲染，表格会立刻退回源码，
       // 所以这里绝不能动选区——只盖一层输入框，表格保持渲染态。
-      const cell = target?.closest('td, th')
+      const cell = target?.closest<HTMLElement>('td, th')
       const row = cell?.closest('tr')
       const table = row?.closest('table')
       if (cell && row && table) {
@@ -2984,21 +3429,44 @@ class TableWidget extends WidgetType {
         const domIndex = domRows.indexOf(row)
         const lineIndex = domIndex === 0 ? 0 : domIndex + 1
         const col = [...row.children].indexOf(cell)
-        // 点选即锁定目标：菜单之后操作的始终是这一格，不再受鼠标移向「⋯」途中的悬停影响
+        const coord = { row: lineIndex, col }
         if (!menu.hidden) closeMenu()
-        targetRow = lineIndex
-        targetCol = col
-        targetCell = cell as HTMLElement
-        pinned = true
-        // 点击表格即浮出工具条，并把工具条的操作目标锁在这一格
-        renderToolbar()
-        showToolbar()
-        // 正在编辑另一格：先提交当前内容，再接力打开这一格（提交会让组件重建）
-        if (cellEditor && cellEditor.cell !== cell) {
-          commitCellEdit(view, this.from, { row: lineIndex, col })
-        } else {
-          openCellEditor(view, this.from, cell as HTMLElement, lineIndex, col)
+
+        // Shift + 单击：以上一次点击的格子为锚点扩展选区
+        if (e.shiftKey && selectionAnchor) {
+          selectCells(selectionAnchor, coord)
+          return
         }
+
+        const startX = e.clientX
+        const startY = e.clientY
+        let dragged = false
+        selectCells(coord, coord)
+        const onMove = (ev: MouseEvent): void => {
+          if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
+          dragged = true
+          const under = document.elementFromPoint(ev.clientX, ev.clientY)
+          const over = under instanceof HTMLElement ? under.closest<HTMLElement>('td, th') : null
+          if (!over || !wrap.contains(over)) return
+          const next = coordOf(over)
+          if (next) selectCells(selectionAnchor ?? coord, next)
+        }
+        const onUp = (): void => {
+          document.removeEventListener('mousemove', onMove, true)
+          document.removeEventListener('mouseup', onUp, true)
+          if (!dragged) {
+            // 单击才进入编辑；正在编辑另一格时先提交，再接力打开这一格
+            if (cellEditor && cellEditor.cell !== cell) {
+              commitCellEdit(view, this.from, { row: lineIndex, col })
+            } else {
+              openCellEditor(view, this.from, cell, lineIndex, col)
+            }
+          } else if (cellEditor) {
+            commitCellEdit(view, this.from, null)
+          }
+        }
+        document.addEventListener('mousemove', onMove, true)
+        document.addEventListener('mouseup', onUp, true)
         return
       }
 
@@ -3006,6 +3474,7 @@ class TableWidget extends WidgetType {
       e.preventDefault()
       if (!menu.hidden) closeMenu()
       pinned = false
+      clearSelection()
       if (cellEditor) commitCellEdit(view, this.from, null)
       // 点在表格自己的留白上同样算「选中这张表」
       renderToolbar()

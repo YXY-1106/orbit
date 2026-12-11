@@ -1,6 +1,7 @@
 import { ClipboardItem, clipboard, contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
+  AutoLaunchState,
   CloseBehavior,
   CountdownsFile,
   DirCheckResult,
@@ -30,6 +31,7 @@ import type {
 // 类型统一放在 shared，这里重导出，渲染进程仍然从 preload 取类型
 export type {
   AppSettings,
+  AutoLaunchState,
   CloseBehavior,
   CountdownsFile,
   DirCheckResult,
@@ -139,6 +141,9 @@ const api = {
     set: (patch: Partial<AppSettings>): Promise<AppSettings> =>
       ipcRenderer.invoke('settings:set', patch),
     path: (): Promise<string> => ipcRenderer.invoke('settings:path'),
+    /** 开机自启的系统真实状态（是否支持、是否已加入启动项） */
+    autoLaunchState: (): Promise<AutoLaunchState> =>
+      ipcRenderer.invoke('settings:autoLaunchState'),
     onChanged: (cb: (s: AppSettings) => void): (() => void) => {
       const handler = (_e: unknown, s: AppSettings) => cb(s)
       ipcRenderer.on('settings:changed', handler)

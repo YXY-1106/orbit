@@ -375,18 +375,30 @@ const CTX_W = 224
 const CTX_H = 280
 const SUB_W = 214
 
-function openDocMenu(event: MouseEvent): void {
+async function openDocMenu(event: MouseEvent): Promise<void> {
   if ((event.target as HTMLElement | null)?.closest('input, textarea')) return
   const fromGutter = !!(event.target as HTMLElement | null)?.closest('.cm-gutters')
   const x = Math.max(8, Math.min(event.clientX, window.innerWidth - CTX_W - 8))
-  // 行号专属项会让菜单多一行，靠底边时也要把这段高度算进去
-  const menuH = CTX_H + (fromGutter ? 30 : 0)
-  const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuH - 8))
+  const y = Math.max(8, Math.min(event.clientY, window.innerHeight - CTX_H - 8))
   docCtx.value = {
     x,
     y,
     // 右侧空间不够容纳子菜单时向左展开
     flip: x + CTX_W + SUB_W + 16 > window.innerWidth,
+    fromGutter
+  }
+  // 菜单项随上下文增减（行号项、列编辑等），估算高度不可靠：
+  // 渲染完按真实尺寸再夹一次，否则贴底弹出时最后几项会被切掉
+  await nextTick()
+  if (!docCtx.value) return
+  const el = document.querySelector('.doc-ctx') as HTMLElement | null
+  if (!el) return
+  const h = el.offsetHeight
+  const w = el.offsetWidth || CTX_W
+  docCtx.value = {
+    x: Math.max(8, Math.min(docCtx.value.x, window.innerWidth - w - 8)),
+    y: Math.max(8, Math.min(docCtx.value.y, window.innerHeight - h - 8)),
+    flip: docCtx.value.x + w + SUB_W + 16 > window.innerWidth,
     fromGutter
   }
 }
