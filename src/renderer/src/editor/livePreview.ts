@@ -3393,8 +3393,13 @@ class TableWidget extends WidgetType {
     })
 
     wrap.addEventListener('mousedown', (e) => {
-      // 右键交给 contextmenu 处理；这里若也按左键逻辑走，会先把多选收成单格
-      if (e.button !== 0) return
+      // 右键交给 contextmenu 处理；这里若也按左键逻辑走，会先把多选收成单格。
+      // 但仍要挡住默认行为，避免 CM 把选区塞进表格源码导致整块退回源码。
+      if (e.button !== 0) {
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
       const target = e.target as HTMLElement | null
 
       // 控件自己的 mousedown 已经 preventDefault，这里直接放过；
