@@ -3421,8 +3421,7 @@ class TableWidget extends WidgetType {
         const onMove = (ev: MouseEvent): void => {
           if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return
           dragged = true
-          const under = document.elementFromPoint(ev.clientX, ev.clientY)
-          const over = under instanceof HTMLElement ? under.closest<HTMLElement>('td, th') : null
+          const over = ev.target instanceof HTMLElement ? ev.target.closest<HTMLElement>('td, th') : null
           if (!over || !wrap.contains(over)) return
           const next = coordOf(over)
           if (next) selectCells(selectionAnchor ?? coord, next)
