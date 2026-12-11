@@ -194,7 +194,7 @@ const api = {
       return () => ipcRenderer.removeListener('workspace:changed', handler)
     },
 
-    /** 工作区级配置（自动保存延迟等），存 .orbit/config.json */
+    /** 工作区级配置（外观 / 编辑器偏好），存 .orbit/config.json */
     getConfig: (): Promise<WorkspaceConfig> => ipcRenderer.invoke('workspace:getConfig'),
     setConfig: (patch: Partial<WorkspaceConfig>): Promise<WorkspaceConfig> =>
       ipcRenderer.invoke('workspace:setConfig', patch),
@@ -325,7 +325,9 @@ const api = {
   app: {
     quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),
     /** 打开外部链接（仅 http/https，主进程会再校验一次） */
-    openExternal: (url: string): Promise<void> => ipcRenderer.invoke('app:openExternal', url)
+    openExternal: (url: string): Promise<void> => ipcRenderer.invoke('app:openExternal', url),
+    /** 打开 / 关闭当前窗口的开发者工具（等同全局快捷键 Ctrl+Shift+F12） */
+    toggleDevTools: (): Promise<void> => ipcRenderer.invoke('app:toggleDevTools')
   },
 
   /** 清单（v3.0）：工作区 meta/tasks.json，整份读写 */

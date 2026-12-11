@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 import type { EditorState } from '@codemirror/state'
 import type { SaveStats, SessionTab, WorkspaceNode } from '../../../shared/types'
-import { workspace } from '../composables/useWorkspace'
+import { loadWorkspaceConfig, workspace } from '../composables/useWorkspace'
 import { normalizeKey, slugify } from '../editor/slug'
 
 /** 打开中的标签页 */
@@ -68,6 +68,17 @@ export const notes = reactive({
     scrollRatio: number
   } | null
 })
+/**
+ * 按工作区「默认模式」设置视图。
+ * 会话快照存在时由 restoreSession 覆盖它，所以这里只是启动兜底；
+ * 设置页改了默认值且当前没开笔记时也调用它，让下一次打开就按新值走。
+ */
+export async function applyDefaultMode(): Promise<void> {
+  // 工作区状态刚切换过来时配置还在异步读盘，先等它到位再判断默认模式
+  await loadWorkspaceConfig()
+  notes.mode = workspace.config.defaultMode === 'read' ? 'live' : 'source'
+}
+
 const docs = new Map<string, DocEntry>()
 
 /**

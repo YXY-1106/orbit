@@ -7,6 +7,9 @@ import { renderMath } from './math'
 import { slugify } from './slug'
 import { sanitizeHtml } from './sanitize'
 import { renderMermaid } from './mermaidRender'
+import { codeBlockOptions, lineNumbersText } from './codeBlockOptions'
+import { langLabel } from './codeLanguages'
+import { checkCode, issueTitle } from './codeAssist'
 
 /**
  * 分屏预览的整篇渲染管线。
@@ -226,20 +229,45 @@ md.renderer.rules.md_tag = (tokens, idx) => {
   return `<span class="md-tag" data-tag="${safe}">#${safe}</span>`
 }
 
-// 6) 围栏代码块：mermaid 出图，其余语言做语法高亮，统一带一个「复制」按钮
-/** 代码块外壳：右上角复制按钮 + 与实时预览一致的灰底 */
-function codeBlock(lang: string, innerHtml: string, raw: string): string {
+// 6) 围栏代码块：mermaid 出图，其余语言做语法高亮，
+// 头部带语言按钮（可切换）和复制按钮，校验小球浮在代码块右下角
+/** 代码块外壳：头部操作条 + 与实时预览一致的灰底 */
+function codeBlock(lang: string, innerHtml: string, raw: string, fenceLine = 0): string {
   const data = md.utils.escapeHtml(raw)
   const cls = lang ? `language-${md.utils.escapeHtml(lang)}` : 'language-text'
+  // 行号列放在 <code> 之外：正文文本仍是源码逐字内容，复制按钮也不会把行号带进去
+  const gutter = codeBlockOptions.showLineNumbers
+    ? `<span class="md-code-lines" aria-hidden="true">${lineNumbersText(raw)}</span>`
+    : ''
+  const issues = checkCode(raw, lang)
+  const checkText = issues.length ? `⚠ ${issues.length}` : '✓'
+  const checkTitle = issues.length ? issueTitle(issues) : '没有发现基础语法问题'
+  const check =
+    `<span class="md-code-check${issues.length ? ' has-issue' : ''}" ` +
+    `title="${md.utils.escapeHtml(checkTitle)}">${checkText}</span>`
+  const langBtn =
+    `<button type="button" class="md-lang" data-lang="${md.utils.escapeHtml(lang)}" data-fence-line="${fenceLine}" ` +
+    `title="点击修改代码语言">${md.utils.escapeHtml(langLabel(lang))} <span class="md-lang-caret">▾</span></button>`
+  const head = `<div class="md-code-head">${langBtn}` +
+    `<button type="button" class="md-copy" data-code="${data}">复制</button></div>`
   return (
-    `<div class="md-code-wrap"><button type="button" class="md-copy" data-code="${data}">复制</button>` +
-    `<pre class="md-code"><code class="hljs ${cls}">${innerHtml}</code></pre></div>`
+    `<div class="md-code-wrap">${head}` +
+    `<pre class="md-code${codeBlockOptions.showLineNumbers ? ' has-lines' : ''}">${gutter}` +
+    `<code class="hljs ${cls}">${innerHtml}</code></pre>${check}</div>`
   )
 }
 
-md.renderer.rules.fence = (tokens, idx) => {
+/** 无语言标识时用设置里的默认语言；text 仍走纯文本，不高亮 */
+function effectiveLang(lang: string): string {
+  return lang || (codeBlockOptions.defaultLang === 'text' ? '' : codeBlockOptions.defaultLang)
+}
+
+md.renderer.rules.fence = (tokens, idx, _options, env) => {
   const token = tokens[idx]
   const lang = (token.info ?? '').trim().split(/\s+/)[0].toLowerCase()
+  // 分屏预览会先切掉 frontmatter，token.map 的行号要加回这段偏移才能对上源码
+  const offset = Number((env as { lineOffset?: number } | undefined)?.lineOffset ?? 0)
+  const fenceLine = (token.map?.[0] ?? 0) + offset + 1
 
   if (lang === 'mermaid') {
     // 先放占位 div：Mermaid 是异步渲染的，等 HTML 上屏后再替换成 SVG
@@ -247,16 +275,18 @@ md.renderer.rules.fence = (tokens, idx) => {
     return `<div class="md-mermaid" data-mermaid="${source}">${source}</div>`
   }
 
-  if (lang && hljs.getLanguage(lang)) {
+  const useLang = effectiveLang(lang)
+  if (useLang && hljs.getLanguage(useLang)) {
     try {
-      const html = hljs.highlight(token.content, { language: lang, ignoreIllegals: true }).value
-      return codeBlock(lang, html, token.content)
+      const html = hljs.highlight(token.content, { language: useLang, ignoreIllegals: true }).value
+      // 标签显示围栏里真正写的语言（默认语言只是着色兜底，不该被当成源码标识）
+      return codeBlock(lang, html, token.content, fenceLine)
     } catch {
       // 高亮失败就退回纯文本，不阻塞渲染
     }
   }
 
-  return codeBlock(lang, md.utils.escapeHtml(token.content), token.content)
+  return codeBlock(lang, md.utils.escapeHtml(token.content), token.content, fenceLine)
 }
 
 /**
@@ -272,11 +302,12 @@ export function renderInline(text: string, baseDir = ''): string {
 /**
  * 渲染整篇 Markdown。
  * 参数 text：去掉 frontmatter 后的正文；
- * 参数 baseDir：笔记所在目录，用于解析相对图片路径。
+ * 参数 baseDir：笔记所在目录，用于解析相对图片路径；
+ * 参数 lineOffset：正文在原文里从第几行开始，用来把代码围栏行号还原给语言按钮。
  * 返回：已净化的 HTML。
  */
-export function renderMarkdown(text: string, baseDir = ''): string {
-  return sanitizeHtml(md.render(text, { baseDir }))
+export function renderMarkdown(text: string, baseDir = '', lineOffset = 0): string {
+  return sanitizeHtml(md.render(text, { baseDir, lineOffset }))
 }
 
 /**

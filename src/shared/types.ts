@@ -129,11 +129,71 @@ export interface OpenWorkspaceResult {
   error?: string
 }
 
-/** 工作区级设置（存放在 .orbit/config.json），目前只有编辑器自动保存 */
+/** 界面密度：紧凑会把列表行高从 42 收到 36 */
+export type WorkspaceDensity = 'normal' | 'compact' | 'loose'
+/** 编辑区等宽字体档位 */
+export type WorkspaceMonofont = 'cascadia' | 'jetbrains' | 'consolas'
+/** 打开笔记时的默认视图：编辑=源码，阅读=实时预览 */
+export type WorkspaceDefaultMode = 'edit' | 'read'
+/**
+ * 点击非 Markdown 附件时用什么方式打开：
+ * ask=每次询问，internal=总在应用内打开，external=总用系统程序打开。
+ * 与确认框里的「记住这次选择」共用这一份配置，改一处全窗口同步。
+ */
+export type WorkspaceAttachmentOpenMode = 'ask' | 'internal' | 'external'
+
+/**
+ * 工作区级设置（存放在 .orbit/config.json）。
+ * 的外观与排版、编辑器面板都读写这份配置，跟着工作区文件夹走。
+ */
 export interface WorkspaceConfig {
   /** 停止输入多少秒后落盘 */
   autosaveDelaySec: number
+  /** 正文 / 实时预览字号（px） */
+  bodyFontSize: number
+  /** 正文行高（无单位倍数） */
+  lineHeight: number
+  density: WorkspaceDensity
+  monofont: WorkspaceMonofont
+  /** 源码字号（px） */
+  editFontSize: number
+  /** Tab 对应的空格数，CodeMirror tabSize facet */
+  tabWidth: number
+  showLineNumbers: boolean
+  autoWrap: boolean
+  /** 分屏时编辑区滚动是否带动预览区 */
+  syncScroll: boolean
+  defaultMode: WorkspaceDefaultMode
+  /** 代码块是否显示行号 */
+  codeShowLineNumbers: boolean
+  /** 无语言标识的代码块按哪种语言高亮；text 表示不高亮 */
+  codeDefaultLang: WorkspaceCodeLang
+  /** 代码块内 Tab 对应的空格数 */
+  codeIndentWidth: number
+  /** 代码块长行是否折行；关闭后横向滚动 */
+  codeWrap: boolean
+  /** 点击非 Markdown 附件时的打开方式；Markdown 笔记始终在应用内打开 */
+  attachmentOpenMode: WorkspaceAttachmentOpenMode
 }
+
+/** 代码块默认语言档位：highlight.js common 包里确实支持的常见语言 */
+export type WorkspaceCodeLang =
+  | 'text'
+  | 'javascript'
+  | 'typescript'
+  | 'python'
+  | 'json'
+  | 'html'
+  | 'css'
+  | 'bash'
+  | 'markdown'
+  | 'java'
+  | 'go'
+  | 'rust'
+  | 'sql'
+  | 'yaml'
+  | 'cpp'
+  | 'csharp'
 
 /** 读取笔记的结果 */
 export interface NoteDoc {

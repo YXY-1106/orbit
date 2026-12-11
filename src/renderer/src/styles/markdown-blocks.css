@@ -14,17 +14,28 @@
 
 .md-code {
   margin: 0;
+  /* 操作条浮在右上角，不预留一行空白 */
   padding: 12px 14px;
   background: #f7f8fa;
   border: 1px solid var(--line);
   border-radius: 8px;
   overflow: auto;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-family: var(--md-mono);
+  font-size: var(--md-code-size);
   line-height: 1.7;
+  /* 长行换行 / 横向滚动由工作区设置切换；tab-size 跟着缩进宽度走 */
+  tab-size: var(--code-indent, 2);
+  color: var(--ink);
+}
+
+:root[data-code-wrap='wrap'] .md-code {
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--ink);
+}
+
+:root[data-code-wrap='nowrap'] .md-code {
+  white-space: pre;
+  word-break: normal;
 }
 
 .md-code code {
@@ -33,27 +44,238 @@
   font-family: inherit;
   font-size: inherit;
   color: inherit;
+  /* tab-size 放 code 上一份：textarea 的 ::selection 与高亮对齐时只认这一层 */
+  tab-size: var(--code-indent, 2);
 }
 
-.md-copy {
+/* 行号列总占位：行号宽 + 分隔线与留白。实时预览的透明编辑框按它左移，
+   保证光标落点和下面的高亮文字逐字重合。 */
+:root {
+  --code-gutter-total: 0px;
+}
+:root[data-code-lines='show'] {
+  --code-gutter-total: 50px;
+}
+
+/* 行号列：贴左排列成一列，与正文共用行高；不参与文本选择，复制按钮也带不走它。 */
+.md-code-lines {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 38px;
+  margin-right: 12px;
+  padding-right: 10px;
+  border-right: 1px solid var(--line);
+  white-space: pre;
+  text-align: left;
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+.md-code.has-lines code {
+  display: inline;
+}
+
+/* 代码块头部：语言与复制都悬停时出现；校验小球浮在右下角 */
+.md-code-head {
   position: absolute;
   top: 6px;
+  left: 10px;
   right: 8px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
   height: 22px;
-  padding: 0 8px;
+  pointer-events: none;
+}
+
+.md-code-head > * {
+  pointer-events: auto;
+}
+
+.md-lang,
+.md-copy {
+  height: 20px;
+  padding: 0 7px;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--paper);
   color: var(--ink-3);
   font-family: var(--font-sans);
   font-size: 11px;
+  line-height: 18px;
   cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.md-lang:hover,
+.md-copy:hover {
+  border-color: var(--ink-4);
+  color: var(--ink);
+}
+
+.md-lang-caret {
+  margin-left: 3px;
+  color: var(--ink-4);
+  font-size: 9px;
+}
+
+.md-code-check {
+  /* 浮在代码块右下角：不占头部一行，也不和代码正文并排 */
+  position: absolute;
+  right: 8px;
+  bottom: 3px;
+  z-index: 3;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink-4);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: help;
   opacity: 0;
   transition: opacity 0.14s;
 }
 
+.md-code-check.has-issue {
+  color: #c07826;
+  opacity: 1;
+  cursor: pointer;
+}
+
+.md-lang,
+.md-copy,
+.md-code-check:not(.has-issue) {
+  opacity: 0;
+}
+
+.md-code-wrap:hover .md-lang,
+.md-code-wrap:hover .md-code-check,
 .md-code-wrap:hover .md-copy {
   opacity: 1;
+}
+
+.md-code-wrap.is-editing .md-code-check {
+  opacity: 1;
+}
+
+/* ---------- 代码块浮层：语言 / 校验结果共用 ---------- */
+.md-float-list {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  width: 236px;
+  max-height: 304px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 10px 28px rgba(20, 28, 40, 0.16);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.md-float-list-head {
+  padding: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.md-float-list-input {
+  width: 100%;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.md-float-list-input:focus {
+  border-color: var(--ink-4);
+}
+
+.md-float-list-items {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.md-float-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.md-float-list-item:hover,
+.md-float-list-item.active {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.md-float-list-item.current .md-float-list-label::after {
+  content: '· 当前';
+  margin-left: 5px;
+  color: var(--ink-4);
+  font-size: 10px;
+}
+
+.md-float-list-label {
+  flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-float-list-detail {
+  flex: 1;
+  overflow: hidden;
+  color: var(--ink-4);
+  font-size: 10px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-float-list-empty {
+  padding: 12px 8px;
+  color: var(--ink-4);
+  text-align: center;
+}
+
+.md-float-list-foot {
+  padding: 5px 8px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--ink-4);
+  font-size: 10px;
+  text-align: center;
 }
 
 /* ---------- 内嵌 HTML 块：不额外加壳，让用户自己的样式生效 ---------- */
@@ -78,7 +300,7 @@
   border: 1px dashed var(--ink-4);
   border-radius: 6px;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: var(--md-note-size);
   text-align: left;
   white-space: pre-wrap;
 }
@@ -138,7 +360,7 @@
   border-radius: 4px;
   background: var(--hover);
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: var(--md-note-size);
   line-height: 18px;
   cursor: pointer;
 }
@@ -153,7 +375,7 @@
   margin-top: 28px;
   padding-top: 12px;
   border-top: 1px solid var(--line-soft);
-  font-size: 12.5px;
+  font-size: var(--md-small-size);
   color: var(--ink-3);
 }
 

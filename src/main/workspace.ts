@@ -5,7 +5,11 @@ import { loadSettings, saveSettings } from './settings'
 import { createWorkspace, readWorkspaceMeta } from '../core/workspace/meta'
 import { scanWorkspace } from '../core/workspace/scan'
 import { upsertRecent } from '../core/workspace/recent'
-import { readWorkspaceConfig, writeWorkspaceConfig } from '../core/workspace/config'
+import {
+  DEFAULT_WORKSPACE_CONFIG,
+  readWorkspaceConfig,
+  writeWorkspaceConfig
+} from '../core/workspace/config'
 import {
   rebuildSearchIndex,
   removeSearchDocument,
@@ -362,14 +366,14 @@ export function registerWorkspaceIpc(): void {
 
   ipcMain.handle('workspace:openInExplorer', () => openCurrentInFileManager())
 
-  // 工作区级配置（自动保存延迟等），存 .orbit/config.json
+  // 工作区级配置（外观 / 编辑器偏好），存 .orbit/config.json
   ipcMain.handle('workspace:getConfig', async () => {
-    if (!current) return { autosaveDelaySec: 1 } satisfies WorkspaceConfig
+    if (!current) return { ...DEFAULT_WORKSPACE_CONFIG }
     return readWorkspaceConfig(current.root)
   })
 
   ipcMain.handle('workspace:setConfig', async (_e, patch: unknown) => {
-    if (!current) return { autosaveDelaySec: 1 } satisfies WorkspaceConfig
+    if (!current) return { ...DEFAULT_WORKSPACE_CONFIG }
     const next = await writeWorkspaceConfig(current.root, (patch ?? {}) as Partial<WorkspaceConfig>)
     sendToAll('workspace:config-changed', next)
     return next

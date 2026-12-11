@@ -1,4 +1,13 @@
-import { app, BrowserWindow, ipcMain, Menu, screen, shell, type Rectangle } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  screen,
+  shell,
+  type Rectangle
+} from 'electron'
 import {
   cancelPreparedNoteWindow,
   createDetachedNoteWindow,
@@ -196,6 +205,7 @@ app.whenReady().then(() => {
   registerAssetProtocol()
   registerIpc()
   installApplicationMenu()
+  registerDevToolsShortcut()
   // 缩放要在建窗口之前挂好监听，新窗口首帧就带上用户上次的档位
   initZoom()
   win = createWindow()
@@ -222,6 +232,40 @@ app.whenReady().then(() => {
  */
 function installApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }]))
+}
+
+/**
+ * 开发者工具开关（Ctrl+Shift+F12）。
+ *
+ * 为什么走主进程的全局快捷键，而不是渲染层的 useKeymap：
+ * - 菜单被简化成只有编辑项后，打包版没有 View → Developer 入口，普通用户找不到；
+ * - 全局快捷键不依赖页面是否已经挂载、当前在哪个窗口，主窗口 / 独立笔记窗口 /
+ *   小窗都能用，焦点在哪个窗口就打开哪个窗口的 DevTools；
+ * - 打开 DevTools 后焦点会落进面板，渲染层收不到按键，只有主进程还能再切一次关闭。
+ *
+ * 注意 Electron 的全局快捷键是"系统级抢占"，注册失败（被别的软件占用）时
+ * 只是记一条日志，不影响应用其余功能。
+ */
+function toggleDevTools(preferred?: BrowserWindow): void {
+  // 先找已经打开的面板：DevTools 是独立窗口，焦点落进面板后
+  // getFocusedWindow() 未必是宿主窗口，所以遍历一遍更容易一次关掉
+  const opened = BrowserWindow.getAllWindows().find(
+    (w) => !w.isDestroyed() && w.webContents.isDevToolsOpened()
+  )
+  if (opened) {
+    opened.webContents.closeDevTools()
+    return
+  }
+  const target = preferred ?? BrowserWindow.getFocusedWindow() ?? win
+  if (!target || target.isDestroyed()) return
+  target.webContents.openDevTools({ mode: 'detach' })
+}
+
+function registerDevToolsShortcut(): void {
+  const ok = globalShortcut.register('Control+Shift+F12', () => {
+    toggleDevTools()
+  })
+  if (!ok) console.warn('注册开发者工具快捷键 Ctrl+Shift+F12 失败：可能已被其他程序占用')
 }
 
 /**
@@ -258,6 +302,7 @@ function createWindow(): BrowserWindow {
 app.on('before-quit', () => {
   isQuitting = true
   destroyTipWindow()
+  globalShortcut.unregisterAll()
 })
 
 app.on('window-all-closed', () => {
@@ -438,6 +483,14 @@ function registerIpc() {
   ipcMain.handle('app:quit', () => {
     isQuitting = true
     app.quit()
+  })
+
+  // 设置页的「开发者工具」按钮：打开调用方所在窗口的 DevTools。
+  // 键盘快捷键走主进程 globalShortcut（见 registerDevToolsShortcut），两条路互不影响。
+  ipcMain.handle('app:toggleDevTools', (e) => {
+    const w = BrowserWindow.fromWebContents(e.sender)
+    if (!w || w.isDestroyed()) return
+    toggleDevTools(w)
   })
 
   /**

@@ -23,6 +23,8 @@ const PANES: SettingsPane[] = [
     desc: '跟着工作区文件夹走，存放在 .orbit/config.json，换电脑也在。' },
   { group: '工作区', key: 'editor', label: '编辑器', title: '编辑器',
     desc: '字体、行号、自动换行与自动保存等编辑习惯。' },
+  { group: '工作区', key: 'codeblock', label: '代码块', title: '代码块',
+    desc: '围栏代码的行号、默认语言、缩进与长行换行。' },
   { group: '工作区', key: 'data', label: '文件与数据', title: '文件与数据',
     desc: '附件目录、回收目录与全文搜索索引。' },
   { group: '关于', key: 'about', label: '版本与数据', title: '版本与数据',
@@ -71,7 +73,16 @@ import {
   resetBinding,
   setBinding
 } from '../composables/useKeymap'
-import { setAutosaveDelay, workspace } from '../composables/useWorkspace'
+import { setAutosaveDelay, setWorkspaceConfig, workspace } from '../composables/useWorkspace'
+import { applyDefaultMode, notes } from '../stores/notes'
+import type {
+  WorkspaceAttachmentOpenMode,
+  WorkspaceCodeLang,
+  WorkspaceConfig,
+  WorkspaceDefaultMode,
+  WorkspaceDensity,
+  WorkspaceMonofont
+} from '../../../shared/types'
 import Select from '../components/Select.vue'
 
 const settings = ref<AppSettings>({
@@ -167,27 +178,85 @@ async function pickDefaultDir() {
   await save({ defaultWorkspaceDir: dir })
 }
 
-/** 本工作区设置暂用本地状态占位，等后续接入工作区 config */
-const selects = ref({
-  density: 'normal',
-  monofont: 'cascadia',
-  editFontSize: 13,
-  tabWidth: 2,
-  defaultMode: 'edit',
+/* ------------------------------------------------------------------
+   工作区设置：外观与排版 / 编辑器
+   读写 .orbit/config.json，主进程落盘后广播；改完立即作用到当前窗口。
+   ------------------------------------------------------------------ */
+const hasWorkspace = computed(() => !!workspace.root)
+
+/** 文件与数据面板仍是占位，和上面两项工作区设置分开，别混在一起 */
+const fileSelects = ref({
   imageDir: 'assets',
   recycleKeepDays: 30,
 })
 
-const steppers = ref({
-  bodyFontSize: 14,
-  lineHeight: 1.6,
-})
+const NUMBER_RANGES = {
+  bodyFontSize: { min: 12, max: 20, step: 1 },
+  lineHeight: { min: 1.2, max: 2.4, step: 0.1 },
+  editFontSize: { min: 11, max: 20, step: 1 },
+  tabWidth: { min: 1, max: 8, step: 1 },
+  codeIndentWidth: { min: 1, max: 8, step: 1 }
+} as const
 
-const toggles = ref({
-  autoWrap: true,
-  syncScroll: true,
-  showLineNumbers: false,
-})
+type NumberKey = keyof typeof NUMBER_RANGES
+
+async function changeConfig(patch: Partial<WorkspaceConfig>): Promise<void> {
+  if (!workspace.root) {
+    showToast('请先打开一个工作区')
+    return
+  }
+  try {
+    await setWorkspaceConfig(patch)
+  } catch (err) {
+    console.warn('保存工作区设置失败', err)
+    showToast('保存失败，请重试')
+  }
+}
+
+/** 步进器：范围与主进程清洗规则一致，到边界就禁用按钮 */
+async function changeNumber(key: NumberKey, delta: number): Promise<void> {
+  const range = NUMBER_RANGES[key]
+  const current = workspace.config[key]
+  const next = Math.min(range.max, Math.max(range.min, current + delta))
+  const rounded = Math.round(next * 10) / 10
+  if (rounded === current) return
+  await changeConfig({ [key]: rounded } as Partial<WorkspaceConfig>)
+}
+
+function numberDisabled(key: NumberKey, delta: number): boolean {
+  const range = NUMBER_RANGES[key]
+  const value = workspace.config[key] + delta
+  return !hasWorkspace.value || value < range.min || value > range.max
+}
+
+async function toggleConfig(
+  key: 'showLineNumbers' | 'autoWrap' | 'syncScroll' | 'codeShowLineNumbers' | 'codeWrap'
+): Promise<void> {
+  await changeConfig({ [key]: !workspace.config[key] } as Partial<WorkspaceConfig>)
+}
+
+async function setDensity(value: string): Promise<void> {
+  await changeConfig({ density: value as WorkspaceDensity })
+}
+
+async function setMonofont(value: string): Promise<void> {
+  await changeConfig({ monofont: value as WorkspaceMonofont })
+}
+
+async function setDefaultMode(value: string): Promise<void> {
+  await changeConfig({ defaultMode: value as WorkspaceDefaultMode })
+  // 没开笔记时才立刻切视图；已经打开的笔记保留用户当前选的模式
+  if (!notes.tabs.length) await applyDefaultMode()
+}
+
+async function setCodeDefaultLang(value: string): Promise<void> {
+  await changeConfig({ codeDefaultLang: value as WorkspaceCodeLang })
+}
+
+/** 附件打开方式：与笔记里确认框的「记住这次选择」共用同一份配置 */
+async function setAttachmentOpenMode(value: string): Promise<void> {
+  await changeConfig({ attachmentOpenMode: value as WorkspaceAttachmentOpenMode })
+}
 
 /* ------------------------------------------------------------------
    快捷键
@@ -331,6 +400,11 @@ async function rebuildIndex() {
   const ok = await window.orbit.search.rebuild()
   showToast(ok ? '搜索索引已重建' : '重建失败：还没有打开工作区')
 }
+
+/** 通用 → 开发者工具：给找不到入口的用户一个可见的按钮 */
+function openDevTools(): void {
+  void window.orbit.app.toggleDevTools()
+}
 </script>
 
 
@@ -436,6 +510,12 @@ async function rebuildIndex() {
         <div class="sk">默认工作区位置<div class="sd">新建的工作区默认放在这里</div></div>
         <div class="sv grow"><div class="pathbox">{{ settings.defaultWorkspaceDir || '(未设置)' }}</div></div>
         <button class="sbtn" @click="pickDefaultDir">更换</button>
+      </div>
+
+      <div class="srow">
+        <div class="sk">开发者工具<div class="sd">调试界面用，快捷键 Ctrl + Shift + F12</div></div>
+        <div class="sv grow"></div>
+        <button class="sbtn" @click="openDevTools">打开</button>
       </div>
     </div>
 
@@ -581,25 +661,30 @@ async function rebuildIndex() {
 
     <!-- 外观与排版 -->
     <section v-if="activePane === 'appearance'" class="settings-pane">
-    <div class="pane-intro">跟着工作区文件夹走，存放在 <code>.orbit/config.json</code>，换电脑也在。</div>
+    <div class="pane-intro">跟着工作区文件夹走，存放在 <code>.orbit/config.json</code>，换电脑也在。改动即时生效。</div>
+    <div v-if="!hasWorkspace" class="no-ws-tip">当前未打开工作区，请先打开一个工作区再修改这些设置。</div>
     <div class="st-sec">
       <h2>外观与排版</h2>
 
       <div class="srow">
-        <div class="sk">正文字号</div>
+        <div class="sk">正文字号<div class="sd">实时预览与分屏阅读的字号</div></div>
         <div class="sv">
           <div class="stepper">
-            <button>−</button><span class="val">{{ steppers.bodyFontSize }}</span><button>+</button>
+            <button :disabled="numberDisabled('bodyFontSize', -1)" @click="changeNumber('bodyFontSize', -1)">−</button>
+            <span class="val">{{ workspace.config.bodyFontSize }}</span>
+            <button :disabled="numberDisabled('bodyFontSize', 1)" @click="changeNumber('bodyFontSize', 1)">+</button>
           </div>
           <span style="font-size: 12px; color: var(--ink-3)">px</span>
         </div>
       </div>
 
       <div class="srow">
-        <div class="sk">行高</div>
+        <div class="sk">行高<div class="sd">正文与源码共用</div></div>
         <div class="sv">
           <div class="stepper">
-            <button>−</button><span class="val">{{ steppers.lineHeight }}</span><button>+</button>
+            <button :disabled="numberDisabled('lineHeight', -0.1)" @click="changeNumber('lineHeight', -0.1)">−</button>
+            <span class="val">{{ workspace.config.lineHeight.toFixed(1) }}</span>
+            <button :disabled="numberDisabled('lineHeight', 0.1)" @click="changeNumber('lineHeight', 0.1)">+</button>
           </div>
         </div>
       </div>
@@ -608,12 +693,14 @@ async function rebuildIndex() {
         <div class="sk">界面密度<div class="sd">紧凑会把列表行高从 42 收到 36</div></div>
         <div class="sv">
           <Select
-            v-model="selects.density"
+            :model-value="workspace.config.density"
+            :disabled="!hasWorkspace"
             :options="[
               { value: 'normal',  label: '标准' },
               { value: 'compact', label: '紧凑' },
               { value: 'loose',   label: '宽松' },
             ]"
+            @update:model-value="setDensity"
           />
         </div>
       </div>
@@ -623,19 +710,23 @@ async function rebuildIndex() {
 
     <!-- 编辑器 -->
     <section v-if="activePane === 'editor'" class="settings-pane">
+    <div class="pane-intro">字体、行号与保存习惯都写进当前工作区的 <code>.orbit/config.json</code>。</div>
+    <div v-if="!hasWorkspace" class="no-ws-tip">当前未打开工作区，请先打开一个工作区再修改这些设置。</div>
     <div class="st-sec">
       <h2>编辑器</h2>
 
       <div class="srow">
-        <div class="sk">等宽字体</div>
+        <div class="sk">等宽字体<div class="sd">源码模式与代码块使用的字体</div></div>
         <div class="sv">
           <Select
-            v-model="selects.monofont"
+            :model-value="workspace.config.monofont"
+            :disabled="!hasWorkspace"
             :options="[
               { value: 'cascadia',   label: 'Cascadia Code' },
               { value: 'jetbrains',  label: 'JetBrains Mono' },
               { value: 'consolas',   label: 'Consolas' },
             ]"
+            @update:model-value="setMonofont"
           />
         </div>
       </div>
@@ -644,58 +735,153 @@ async function rebuildIndex() {
         <div class="sk">编辑字号</div>
         <div class="sv">
           <div class="stepper">
-            <button>−</button><span class="val">{{ selects.editFontSize }}</span><button>+</button>
+            <button :disabled="numberDisabled('editFontSize', -1)" @click="changeNumber('editFontSize', -1)">−</button>
+            <span class="val">{{ workspace.config.editFontSize }}</span>
+            <button :disabled="numberDisabled('editFontSize', 1)" @click="changeNumber('editFontSize', 1)">+</button>
           </div>
           <span style="font-size: 12px; color: var(--ink-3)">px</span>
         </div>
       </div>
 
       <div class="srow">
-        <div class="sk">制表符宽度</div>
+        <div class="sk">制表符宽度<div class="sd">按 Tab 时缩进的空格数</div></div>
         <div class="sv">
           <div class="stepper">
-            <button>−</button><span class="val">{{ selects.tabWidth }}</span><button>+</button>
+            <button :disabled="numberDisabled('tabWidth', -1)" @click="changeNumber('tabWidth', -1)">−</button>
+            <span class="val">{{ workspace.config.tabWidth }}</span>
+            <button :disabled="numberDisabled('tabWidth', 1)" @click="changeNumber('tabWidth', 1)">+</button>
           </div>
         </div>
       </div>
 
       <div class="srow">
-        <div class="sk">显示行号</div>
-        <div class="sv"><div class="toggle"></div></div>
+        <div class="sk">显示行号<div class="sd">在编辑区左侧显示行号</div></div>
+        <div class="sv">
+          <div
+            class="toggle"
+            :class="{ on: workspace.config.showLineNumbers, dim: !hasWorkspace }"
+            @click="toggleConfig('showLineNumbers')"
+          ></div>
+        </div>
       </div>
 
       <div class="srow">
         <div class="sk">自动换行<div class="sd">长行是否折行显示</div></div>
-        <div class="sv"><div class="toggle" :class="{ on: toggles.autoWrap }" @click="toggles.autoWrap = !toggles.autoWrap"></div></div>
+        <div class="sv">
+          <div
+            class="toggle"
+            :class="{ on: workspace.config.autoWrap, dim: !hasWorkspace }"
+            @click="toggleConfig('autoWrap')"
+          ></div>
+        </div>
       </div>
 
       <div class="srow">
         <div class="sk">自动保存延迟<div class="sd">停止输入后多久落盘</div></div>
         <div class="sv">
-          <div class="stepper" :class="{ disabled: !workspace.root }">
-            <button :disabled="!workspace.root" @click="changeAutosave(-1)">−</button>
+          <div class="stepper" :class="{ disabled: !hasWorkspace }">
+            <button :disabled="!hasWorkspace" @click="changeAutosave(-1)">−</button>
             <span class="val">{{ workspace.config.autosaveDelaySec }}</span>
-            <button :disabled="!workspace.root" @click="changeAutosave(1)">+</button>
+            <button :disabled="!hasWorkspace" @click="changeAutosave(1)">+</button>
           </div>
           <span style="font-size: 12px; color: var(--ink-3)">秒</span>
         </div>
       </div>
 
       <div class="srow">
-        <div class="sk">预览同步滚动<div class="sd">编辑区和预览区滚动联动</div></div>
-        <div class="sv"><div class="toggle" :class="{ on: toggles.syncScroll }" @click="toggles.syncScroll = !toggles.syncScroll"></div></div>
+        <div class="sk">预览同步滚动<div class="sd">分屏时编辑区和预览区滚动联动</div></div>
+        <div class="sv">
+          <div
+            class="toggle"
+            :class="{ on: workspace.config.syncScroll, dim: !hasWorkspace }"
+            @click="toggleConfig('syncScroll')"
+          ></div>
+        </div>
       </div>
 
       <div class="srow">
         <div class="sk">默认模式<div class="sd">打开笔记时先进入编辑还是阅读</div></div>
         <div class="sv">
           <Select
-            v-model="selects.defaultMode"
+            :model-value="workspace.config.defaultMode"
+            :disabled="!hasWorkspace"
             :options="[
               { value: 'edit', label: '编辑' },
               { value: 'read', label: '阅读' },
             ]"
+            @update:model-value="setDefaultMode"
           />
+        </div>
+      </div>
+    </div>
+
+    </section>
+
+    <!-- 代码块 -->
+    <section v-if="activePane === 'codeblock'" class="settings-pane">
+    <div class="pane-intro">围栏代码块（```）的呈现方式，跟着工作区保存在 <code>.orbit/config.json</code>。</div>
+    <div class="st-sec">
+      <h2>代码块</h2>
+
+      <div class="srow">
+        <div class="sk">显示行号<div class="sd">在代码块左侧显示行号列</div></div>
+        <div class="sv">
+          <div
+            class="toggle"
+            :class="{ on: workspace.config.codeShowLineNumbers, dim: !hasWorkspace }"
+            @click="toggleConfig('codeShowLineNumbers')"
+          ></div>
+        </div>
+      </div>
+
+      <div class="srow">
+        <div class="sk">默认语言<div class="sd">没写语言标识的围栏按哪种语言高亮</div></div>
+        <div class="sv">
+          <Select
+            :model-value="workspace.config.codeDefaultLang"
+            :disabled="!hasWorkspace"
+            :options="[
+              { value: 'text',       label: '纯文本（不高亮）' },
+              { value: 'javascript', label: 'JavaScript' },
+              { value: 'typescript', label: 'TypeScript' },
+              { value: 'python',     label: 'Python' },
+              { value: 'json',       label: 'JSON' },
+              { value: 'html',       label: 'HTML' },
+              { value: 'css',        label: 'CSS' },
+              { value: 'bash',       label: 'Bash' },
+              { value: 'markdown',   label: 'Markdown' },
+              { value: 'java',       label: 'Java' },
+              { value: 'go',         label: 'Go' },
+              { value: 'rust',       label: 'Rust' },
+              { value: 'sql',        label: 'SQL' },
+              { value: 'yaml',       label: 'YAML' },
+              { value: 'cpp',        label: 'C++' },
+              { value: 'csharp',     label: 'C#' },
+            ]"
+            @update:model-value="setCodeDefaultLang"
+          />
+        </div>
+      </div>
+
+      <div class="srow">
+        <div class="sk">缩进宽度<div class="sd">代码块内 Tab 对应的空格数</div></div>
+        <div class="sv">
+          <div class="stepper">
+            <button :disabled="numberDisabled('codeIndentWidth', -1)" @click="changeNumber('codeIndentWidth', -1)">−</button>
+            <span class="val">{{ workspace.config.codeIndentWidth }}</span>
+            <button :disabled="numberDisabled('codeIndentWidth', 1)" @click="changeNumber('codeIndentWidth', 1)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="srow">
+        <div class="sk">长行自动换行<div class="sd">关闭后超长行横向滚动，不折断</div></div>
+        <div class="sv">
+          <div
+            class="toggle"
+            :class="{ on: workspace.config.codeWrap, dim: !hasWorkspace }"
+            @click="toggleConfig('codeWrap')"
+          ></div>
         </div>
       </div>
     </div>
@@ -704,14 +890,31 @@ async function rebuildIndex() {
 
     <!-- 文件与数据 -->
     <section v-if="activePane === 'data'" class="settings-pane">
+    <div class="pane-intro">跟着工作区文件夹走，存放在 <code>.orbit/config.json</code>，换电脑也在。</div>
     <div class="st-sec">
       <h2>文件与数据</h2>
+
+      <div class="srow">
+        <div class="sk">附件打开方式<div class="sd">点击 PDF、图片等附件时如何打开；笔记（.md）始终在应用内编辑，不受此项影响</div></div>
+        <div class="sv">
+          <Select
+            :model-value="workspace.config.attachmentOpenMode"
+            :disabled="!hasWorkspace"
+            :options="[
+              { value: 'ask',      label: '每次询问' },
+              { value: 'internal', label: '总在应用内打开' },
+              { value: 'external', label: '总用外部程序打开' },
+            ]"
+            @update:model-value="setAttachmentOpenMode"
+          />
+        </div>
+      </div>
 
       <div class="srow">
         <div class="sk">图片存放<div class="sd">粘贴图片的默认目录</div></div>
         <div class="sv">
           <Select
-            v-model="selects.imageDir"
+            v-model="fileSelects.imageDir"
             :options="[
               { value: 'assets', label: '工作区 / assets' },
               { value: 'same',   label: '笔记同目录 / assets' },
@@ -724,7 +927,7 @@ async function rebuildIndex() {
         <div class="sk">回收目录保留<div class="sd">删除的文件先放这里，到期清理</div></div>
         <div class="sv">
           <div class="stepper">
-            <button>−</button><span class="val">{{ selects.recycleKeepDays }}</span><button>+</button>
+            <button>−</button><span class="val">{{ fileSelects.recycleKeepDays }}</span><button>+</button>
           </div>
           <span style="font-size: 12px; color: var(--ink-3)">天</span>
         </div>
@@ -875,6 +1078,22 @@ async function rebuildIndex() {
 .settings-close:hover { background: var(--line-soft); color: var(--ink); }
 .settings-content { flex: 1; min-height: 0; overflow: auto; padding: 28px 32px 52px; }
 .settings-content .st-sec { margin-top: 0; }
+/* 设置弹窗里不再给每组套卡片边框，跟快捷键一样只留行分隔线 */
+.settings-content .st-sec {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.settings-content .srow {
+  margin: 0 -8px;
+  padding: 15px 12px;
+  border-radius: 7px;
+  transition: background 0.13s;
+}
+.settings-content .srow:hover {
+  background: var(--hover);
+}
 /* 弹窗头部已显示当前分类，卡片内不再重复一条同名标题 */
 .settings-content .st-sec > h2 { display: none; }
 .pane-intro {
@@ -891,6 +1110,16 @@ async function rebuildIndex() {
   padding: 1px 4px;
   border-radius: 3px;
   color: var(--ink-2);
+}
+.no-ws-tip {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 0 0 16px;
 }
 
 .st-head {

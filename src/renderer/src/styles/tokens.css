@@ -37,6 +37,8 @@
   --font-sans: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei",
     "Hiragino Sans GB", system-ui, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "SF Mono", monospace;
+  /* 工作区「等宽字体」只改编辑区与代码块，界面里的等宽标签不受影响 */
+  --md-mono: var(--font-mono);
 
   /* Markdown 排版令牌：实时预览与分屏阅读共用同一套数值。
      两个视图是两套 DOM（CM6 行 vs 渲染后的 HTML），但字号、行高、间距必须同源，
@@ -44,12 +46,33 @@
   --md-font: var(--font-sans);
   --md-size: 14px;
   --md-line: 1.85;
+  /* 源码模式由工作区「编辑字号」单独控制 */
+  --md-edit-size: 13px;
   --md-gap: 12px;
-  --md-h1: 26px;
-  --md-h2: 21px;
-  --md-h3: 17px;
-  --md-h4: 15px;
+  /* 标题与次级内容都从正文字号派生：改「正文字号」时整篇笔记等比缩放，
+     默认 14px 下依次对应 26 / 21 / 17 / 15 / 14 / 13.5px。 */
+  --md-h1: calc(var(--md-size) * 1.857);
+  --md-h2: calc(var(--md-size) * 1.5);
+  --md-h3: calc(var(--md-size) * 1.214);
+  --md-h4: calc(var(--md-size) * 1.071);
+  --md-h5: var(--md-size);
+  --md-h6: calc(var(--md-size) * 0.965);
+  --md-code-size: calc(var(--md-size) * 0.893);
+  --md-small-size: calc(var(--md-size) * 0.893);
+  --md-note-size: calc(var(--md-size) * 0.857);
+  --md-micro-size: calc(var(--md-size) * 0.786);
+  --md-table-size: calc(var(--md-size) * 0.929);
   --md-content-w: 760px;
+  /* 界面密度：工作区设置写到 <html data-density>，列表行高跟着走 */
+  --ui-list-row: 42px;
+}
+
+html[data-density='compact'] {
+  --ui-list-row: 36px;
+}
+
+html[data-density='loose'] {
+  --ui-list-row: 48px;
 }
 
 /* 深色主题 */

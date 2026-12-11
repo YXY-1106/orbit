@@ -8,7 +8,7 @@ import SplitHandle from '../components/SplitHandle.vue'
 import type { NoteHistoryEntry, SearchHit, WorkspaceNode } from '../../../shared/types'
 import type { TreeEditing } from '../types/tree'
 import type { NoteTab } from '../stores/notes'
-import { workspace } from '../composables/useWorkspace'
+import { setWorkspaceConfig, workspace } from '../composables/useWorkspace'
 import { searchIndex } from '../composables/useSearchIndex'
 import { layout, saveLayout } from '../composables/useLayout'
 import { blockKeymap, useKeyCommand } from '../composables/useKeymap'
@@ -70,6 +70,10 @@ const menu = ref<{ node: WorkspaceNode; x: number; y: number } | null>(null)
 const pendingTrash = ref<WorkspaceNode | null>(null)
 /** 双链目标不存在时，待确认新建的笔记名 */
 const pendingLink = ref<string | null>(null)
+/** 点击非 Markdown 附件时，待确认打开方式的文件 */
+const pendingAttach = ref<WorkspaceNode | null>(null)
+/** 附件打开确认框里「记住这次选择」的勾选项 */
+const rememberAttach = ref(false)
 const editorRef = ref<InstanceType<typeof MarkdownEditor> | null>(null)
 const palette = ref<'search' | 'quick' | null>(null)
 /** 搜索面板的预填词（点 #标签 时带过来） */
@@ -240,6 +244,25 @@ function toggleDir(relPath: string): void {
   else expanded.value.add(relPath)
 }
 
+/** 附件用系统默认程序打开（主进程会再校验路径在工作区内） */
+async function openAttachExternally(relPath: string): Promise<void> {
+  const res = await window.orbit.notes.openPath(relPath)
+  if (!res.ok) notes.error = res.error || '这个文件打不开'
+}
+
+/**
+ * 附件在应用内打开：能预览的（PDF / 图片）开只读标签页；
+ * 其余类型应用内没有预览器，退回系统程序，不让点击落空。
+ */
+function openAttachInternally(node: WorkspaceNode): void {
+  if (PREVIEWABLE_RE.test(node.name)) {
+    expandPath(node.relPath)
+    openFile(node.relPath)
+  } else {
+    void openAttachExternally(node.relPath)
+  }
+}
+
 async function activateNode(relPath: string): Promise<void> {
   const node = findNode(workspace.tree, relPath)
   if (!node) return
@@ -249,21 +272,41 @@ async function activateNode(relPath: string): Promise<void> {
     return
   }
 
-  // 非 Markdown 文件：能预览的（PDF / 图片）开只读标签页，其余用系统程序打开。
-  // 这条以前是直接 return，导致点 PDF 完全没反应。
-  if (!/\.md$/i.test(node.name)) {
-    if (PREVIEWABLE_RE.test(node.name)) {
-      expandPath(relPath)
-      openFile(relPath)
-      return
-    }
-    const res = await window.orbit.notes.openPath(relPath)
-    if (!res.ok) notes.error = res.error || '这个文件打不开'
+  // Markdown 笔记始终在应用内编辑器打开，不参与附件的打开方式询问
+  if (/\.md$/i.test(node.name)) {
+    expandPath(relPath)
+    await openNote(relPath)
     return
   }
 
-  expandPath(relPath)
-  await openNote(relPath)
+  // 非 Markdown 附件：按工作区配置决定。ask 弹确认，另两档直接打开。
+  const mode = workspace.config.attachmentOpenMode
+  if (mode === 'internal') {
+    openAttachInternally(node)
+    return
+  }
+  if (mode === 'external') {
+    await openAttachExternally(relPath)
+    return
+  }
+  // ask：重置勾选并弹出确认框，避免上一次的勾选残留到这次
+  rememberAttach.value = false
+  pendingAttach.value = node
+}
+
+/**
+ * 附件确认框里选定方式。勾了「记住」就写入 attachmentOpenMode，
+ * 与设置页共用同一份配置；没勾只影响这一次，不改配置。
+ */
+async function confirmAttachOpen(internal: boolean): Promise<void> {
+  const node = pendingAttach.value
+  if (!node) return
+  pendingAttach.value = null
+  if (rememberAttach.value) {
+    await setWorkspaceConfig({ attachmentOpenMode: internal ? 'internal' : 'external' })
+  }
+  if (internal) openAttachInternally(node)
+  else await openAttachExternally(node.relPath)
 }
 
 function openFromTree(node: WorkspaceNode): void {
@@ -1447,6 +1490,27 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- 附件打开方式确认：Markdown 笔记不弹此框 -->
+    <div v-if="pendingAttach" class="confirm-mask" @click.self="pendingAttach = null">
+      <div class="confirm-box">
+        <h3>打开附件</h3>
+        <p>「{{ pendingAttach.name }}」不是笔记文件。要在哪里打开它？</p>
+        <label class="attach-remember">
+          <input type="checkbox" v-model="rememberAttach" />
+          <span>记住这次选择，下次不再询问</span>
+        </label>
+        <div class="confirm-actions">
+          <button class="sbtn" @click="pendingAttach = null">取消</button>
+          <button
+            v-if="PREVIEWABLE_RE.test(pendingAttach.name)"
+            class="sbtn"
+            @click="confirmAttachOpen(true)"
+          >应用内预览</button>
+          <button class="sbtn dark" @click="confirmAttachOpen(false)">用外部程序打开</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 历史版本 -->
     <div v-if="historyOpen" class="confirm-mask" @click.self="historyOpen = false">
       <div class="hist-modal">
@@ -1638,7 +1702,7 @@ onUnmounted(() => {
 }
 
 .tabs {
-  height: 42px;
+  height: var(--ui-list-row);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -2462,6 +2526,25 @@ onUnmounted(() => {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 18px;
+}
+
+/* 附件打开确认框里的「记住这次选择」勾选 */
+.attach-remember {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.attach-remember input {
+  accent-color: var(--ink);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
 }
 
 .sbtn {

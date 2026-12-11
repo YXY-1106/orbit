@@ -60,6 +60,10 @@ export function createDetachedNoteWindow(
     }
   })
 
+  // 独立窗口也要有最大化/还原按钮，把系统状态同步给渲染层切换图标
+  win.on('maximize', () => win.webContents.send('window:maximized-changed', true))
+  win.on('unmaximize', () => win.webContents.send('window:maximized-changed', false))
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
     return { action: 'deny' }

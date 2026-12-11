@@ -15,7 +15,12 @@ import PipWindow from './components/PipWindow.vue'
 import FullWindow from './components/FullWindow.vue'
 import WorkspaceLoading from './components/WorkspaceLoading.vue'
 import { loadPomodoro, handlePipAction, flushPomodoro, setMode } from './stores/pomodoro'
-import { applyWorkspaceState, workspace } from './composables/useWorkspace'
+import {
+  applyWorkspaceConfig,
+  applyWorkspaceState,
+  setWorkspaceConfig,
+  workspace
+} from './composables/useWorkspace'
 import {
   beginWorkspaceLoading,
   endWorkspaceLoading,
@@ -31,7 +36,7 @@ import {
   stopKeymap,
   useKeyCommand
 } from './composables/useKeymap'
-import { notes, openNote, resetNotes } from './stores/notes'
+import { applyDefaultMode, notes, openNote, resetNotes } from './stores/notes'
 import type { OpenWorkspaceResult } from '../../shared/types'
 import type { KeybindingAction } from '../../shared/keybindings'
 
@@ -89,6 +94,9 @@ let offConfig: (() => void) | null = null
 let offPipAction: (() => void) | null = null
 
 onMounted(async () => {
+  // 先把默认排版写进 DOM，避免打开工作区前闪一下默认样式
+  applyWorkspaceConfig(workspace.config)
+
   // 番茄钟只在主窗口加载一次（跨工作区共用）；小窗/全屏/独立笔记窗口都不需要它
   if (!isPip && !isFull && !isDetached) {
     void loadPomodoro()
@@ -109,20 +117,22 @@ onMounted(async () => {
   // 快捷键引擎：主窗口与独立笔记窗口都接，小窗 / 全屏不接管键盘
   startKeymap()
 
+  // 字号滚轮挂在 capture 阶段，避免 CodeMirror / 列表先把事件吃掉；
+  // passive: false 才能 preventDefault，挡掉 Chromium 自带的 Ctrl+滚轮页面缩放。
+  document.addEventListener('wheel', onFontWheel, { capture: true, passive: false })
+
   void startSearchIndexTracking()
 
   // 启动期一旦 IPC 抛错也不能把遮罩永久留在屏幕上，统一由 finally 关闭
   try {
     beginWorkspaceLoading('正在启动 Orbit…')
 
-    // 独立窗口没有缩放手柄，也不需要最大化状态，省掉一次 IPC 往返
-    if (!isDetached) {
-      const state = await window.orbit.window.getState()
-      maximized.value = state.maximized
-      offMaximized = window.orbit.window.onMaximizedChanged((v) => {
-        maximized.value = v
-      })
-    }
+    // 主窗口和独立笔记窗口都需要最大化状态：前者驱动缩放手柄，后者切换最大化/还原图标
+    const state = await window.orbit.window.getState()
+    maximized.value = state.maximized
+    offMaximized = window.orbit.window.onMaximizedChanged((v) => {
+      maximized.value = v
+    })
 
     // 启动流程：勾了「不再询问」时主进程直接带回已打开的工作区；
     // 否则交给选择弹窗，用户也可以关掉它进入「未打开工作区」空状态。
@@ -133,6 +143,12 @@ onMounted(async () => {
     workspace.last = startup.last
     workspace.defaultDir = startup.defaultDir
     workspace.skipPrompt = startup.skipPrompt
+
+    // 所有窗口都跟随工作区设置变化（独立笔记窗口也要跟着改字号、字体）
+    offConfig = window.orbit.workspace.onConfigChanged((c) => {
+      workspace.config = c
+      applyWorkspaceConfig(c)
+    })
 
     // 独立笔记窗口只承接一篇笔记：不恢复主窗口标签，也不写回会话快照。
     if (isDetached) {
@@ -149,6 +165,9 @@ onMounted(async () => {
         await openPath(startup.last)
       }
 
+      // 独立窗口没有会话恢复流程，直接按工作区默认模式打开
+      await applyDefaultMode()
+
       if (workspace.root && detachedNote) {
         beginWorkspaceLoading('正在打开笔记…', detachedNote)
         resetNotes()
@@ -162,6 +181,8 @@ onMounted(async () => {
 
     if (startup.opened) {
       applyWorkspaceState(startup.opened)
+      // 先按工作区默认模式起步；有会话快照时下面的 restoreSession 会覆盖它
+      await applyDefaultMode()
       // 打开工作区之后再还原：快照要拿 root 和目录树校验标签还在不在。
       // 恢复失败不该影响启动，兜住异常继续往下走。
       try {
@@ -178,10 +199,6 @@ onMounted(async () => {
 
     // 主进程切换工作区后广播，保证多窗口/后续派生视图看到同一份状态
     offWorkspace = window.orbit.workspace.onChanged((s) => applyWorkspaceState(s))
-    // 设置页修改自动保存延迟后同步到所有窗口
-    offConfig = window.orbit.workspace.onConfigChanged((c) => {
-      workspace.config = c
-    })
   } catch (err) {
     // 启动失败时退回选择弹窗，让用户还能手动打开工作区
     console.warn('启动流程失败', err)
@@ -197,6 +214,8 @@ onUnmounted(() => {
   offWorkspace?.()
   offConfig?.()
   offPipAction?.()
+  document.removeEventListener('wheel', onFontWheel, { capture: true })
+  if (zoomHintTimer) clearTimeout(zoomHintTimer)
   stopSearchIndexTracking()
   stopKeymap()
   flushPomodoro()
@@ -281,6 +300,7 @@ async function applyResult(res: OpenWorkspaceResult, fallback: ModalMode) {
 
   if (res.state) {
     applyWorkspaceState(res.state)
+    await applyDefaultMode()
     // 重新打开的正好是上次那个工作区时，接着还原上次的位置；
     // 换成别的工作区则快照的 root 对不上，restoreSession 自己会跳过。
     try {
@@ -393,6 +413,9 @@ function openInExplorer() {
 function detachedMinimize(): void {
   void window.orbit.window.minimize()
 }
+function detachedToggleMaximize(): void {
+  void window.orbit.window.toggleMaximize()
+}
 function detachedClose(): void {
   void window.orbit.window.close()
 }
@@ -419,19 +442,139 @@ useKeyCommand('app.switch-workspace', () => {
   return true
 })
 
-/* 页面缩放：档位由主进程统一应用并落盘，小窗与全屏倒计时不受影响 */
+/* ------------------------------------------------------------------
+   页面缩放：档位由主进程统一应用并落盘，只由 Ctrl+= / Ctrl+- / Ctrl+0 控制。
+   Ctrl/⌘ + 滚轮不碰页面缩放，只调正文字号与编辑字号（IDEA 式的滚轮调字号）。
+   ------------------------------------------------------------------ */
+const zoomHint = ref({ visible: false, text: '' })
+let zoomHintTimer: ReturnType<typeof setTimeout> | null = null
+
+function showHint(text: string): void {
+  zoomHint.value = { visible: true, text }
+  if (zoomHintTimer) clearTimeout(zoomHintTimer)
+  zoomHintTimer = setTimeout(() => {
+    zoomHint.value.visible = false
+    zoomHintTimer = null
+  }, 900)
+}
+
+function showZoomHint(level: number): void {
+  // Chromium 的 zoomLevel 1 ≈ 1.2 倍，换成用户熟悉的百分比
+  showHint(`${Math.round(1.2 ** level * 100)}%`)
+}
+
+async function stepZoom(delta: number): Promise<void> {
+  const level = await window.orbit.window.zoom.step(delta)
+  showZoomHint(level)
+}
+
+async function resetZoom(): Promise<void> {
+  const level = await window.orbit.window.zoom.reset()
+  showZoomHint(level)
+}
+
+/**
+ * 字号滚轮：正文字号与编辑字号一起走一格，保留两者原有差值。
+ * workspace.config 要等 IPC 回来才更新，快速滚轮时拿它当基准会丢档，
+ * 所以用 pendingFont 记住最新目标，写盘串行排队；界面先即时预览。
+ */
+const FONT_BODY_RANGE = { min: 12, max: 20 }
+const FONT_EDIT_RANGE = { min: 11, max: 20 }
+let pendingFont: { body: number; edit: number } | null = null
+let fontWriteChain: Promise<void> = Promise.resolve()
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function applyFontPreview(body: number, edit: number): void {
+  const root = document.documentElement
+  root.style.setProperty('--md-size', `${body}px`)
+  root.style.setProperty('--md-edit-size', `${edit}px`)
+}
+
+function queueFontWrite(body: number, edit: number): void {
+  if (!workspace.root) return
+  fontWriteChain = fontWriteChain.then(async () => {
+    try {
+      await setWorkspaceConfig({ bodyFontSize: body, editFontSize: edit })
+    } catch {
+      // 写盘失败不打断滚轮，预览仍留在屏幕上
+    }
+    if (pendingFont?.body === body && pendingFont.edit === edit) {
+      pendingFont = null
+    } else if (pendingFont) {
+      // 排队期间又滚了几格：别让刚落盘的旧值把预览闪回去
+      applyFontPreview(pendingFont.body, pendingFont.edit)
+    }
+  })
+}
+
+function stepFontSize(delta: number): void {
+  const base = pendingFont ?? {
+    body: workspace.config.bodyFontSize,
+    edit: workspace.config.editFontSize
+  }
+  const body = clamp(base.body + delta, FONT_BODY_RANGE.min, FONT_BODY_RANGE.max)
+  const edit = clamp(base.edit + delta, FONT_EDIT_RANGE.min, FONT_EDIT_RANGE.max)
+  if (body === base.body && edit === base.edit) return
+
+  pendingFont = { body, edit }
+  applyFontPreview(body, edit)
+  showHint(`字号 ${body} px`)
+  queueFontWrite(body, edit)
+}
+
+// 切换工作区会重新读盘覆盖字号，丢掉尚未落盘的本地预览基准
+watch(() => workspace.root, () => {
+  pendingFont = null
+})
+
+/**
+ * 字号滚轮只认 Ctrl / ⌘，普通滚动仍交给列表和编辑器。
+ * 累积 delta 而不是一格调一档：鼠标滚轮一格直接生效，触控板连续滑动也
+ * 不会被高频事件瞬间推到边界；换方向时清掉反向累积，避免来回滚动抵消。
+ */
+let fontWheelAccum = 0
+let fontWheelLast = 0
+
+function onFontWheel(event: WheelEvent): void {
+  if (!event.ctrlKey && !event.metaKey) return
+  if (isPip || isFull) return
+  // 这一下滚轮只用来调字号：挡掉 Chromium 自带缩放，也不让下面的编辑器跟着滚
+  event.preventDefault()
+  event.stopPropagation()
+
+  // 不同设备的 deltaMode 不一样，统一折算成像素再判断阈值
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
+  const amount = event.deltaY * unit
+  if (fontWheelAccum !== 0 && Math.sign(amount) !== Math.sign(fontWheelAccum)) {
+    fontWheelAccum = 0
+  }
+  fontWheelAccum += amount
+
+  const now = event.timeStamp
+  if (now - fontWheelLast < 60) return
+  if (Math.abs(fontWheelAccum) < 30) return
+
+  const dir = fontWheelAccum > 0 ? -1 : 1 // 向下滚缩小，向上滚放大
+  fontWheelAccum = 0
+  fontWheelLast = now
+  stepFontSize(dir)
+}
+
 useKeyCommand('app.zoom-in', () => {
-  void window.orbit.window.zoom.step(1)
+  void stepZoom(1)
   return true
 })
 
 useKeyCommand('app.zoom-out', () => {
-  void window.orbit.window.zoom.step(-1)
+  void stepZoom(-1)
   return true
 })
 
 useKeyCommand('app.zoom-reset', () => {
-  void window.orbit.window.zoom.reset()
+  void resetZoom()
   return true
 })
 
@@ -508,6 +651,25 @@ function endResize() {
       <span class="dt-sub">独立窗口</span>
       <span class="dt-spacer" />
       <button class="dt-btn" aria-label="最小化" @click="detachedMinimize">—</button>
+      <button
+        class="dt-btn"
+        :data-tip="maximized ? '向下还原' : '最大化'"
+        :aria-label="maximized ? '向下还原' : '最大化'"
+        @click="detachedToggleMaximize"
+      >
+        <!-- 与主标题栏一致：最大化是单方框，还原是两个错开的方框 -->
+        <svg v-if="maximized" width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <rect x="1.4" y="3.8" width="6.8" height="6.8" rx="1.2" stroke="currentColor" stroke-width="1.2" />
+          <path
+            d="M3.8 3.8V2.6a1.2 1.2 0 0 1 1.2-1.2h4.4a1.2 1.2 0 0 1 1.2 1.2v4.4a1.2 1.2 0 0 1-1.2 1.2h-1.2"
+            stroke="currentColor"
+            stroke-width="1.2"
+          />
+        </svg>
+        <svg v-else width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <rect x="1.8" y="1.8" width="8.4" height="8.4" rx="1.4" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </button>
       <button class="dt-btn" aria-label="关闭" @click="detachedClose">✕</button>
     </div>
     <div class="detached-body">
@@ -614,9 +776,44 @@ function endResize() {
       />
     </template>
   </div>
+
+  <!-- IDEA 式提示：滚轮改字号显示 px，快捷键改页面缩放显示百分比 -->
+  <Transition name="zoom-hint">
+    <div v-if="zoomHint.visible" class="zoom-hint">{{ zoomHint.text }}</div>
+  </Transition>
 </template>
 
 <style scoped>
+.zoom-hint {
+  position: fixed;
+  top: 22%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  padding: 10px 22px;
+  border-radius: 10px;
+  background: rgba(28, 30, 34, 0.82);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.zoom-hint-enter-active,
+.zoom-hint-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.zoom-hint-enter-from,
+.zoom-hint-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) scale(0.94);
+}
+
 .detached-shell {
   position: relative;
   height: 100%;
@@ -650,6 +847,7 @@ function endResize() {
 .detached-bar .dt-spacer { flex: 1; }
 .detached-bar .dt-btn {
   width: 28px;height: 26px;
+  display: inline-flex;align-items: center;justify-content: center;
   border: none;background: transparent;border-radius: 5px;
   color: var(--ink-3);font-size: 12px;cursor: pointer;
   -webkit-app-region: no-drag;

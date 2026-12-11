@@ -7,6 +7,16 @@ import { sanitizeHtml } from './sanitize'
 import { renderMermaid } from './mermaidRender'
 import { renderMath } from './math'
 import { renderInline } from './markdownPipeline'
+import {
+  codeBlockOptions,
+  codeBlockOptionsVersion,
+  lineNumbersText
+} from './codeBlockOptions'
+import { langLabel, normalizeLang } from './codeLanguages'
+import { checkCode, issueTitle, snippetsFor } from './codeAssist'
+import { openLanguagePicker } from './codeLanguagePicker'
+import { openFloatingList } from './floatingList'
+import { changeFenceLanguage } from './codeFence'
 
 /**
  * 实时预览：Obsidian 式的「同一块编辑器 + 装饰」。
@@ -32,7 +42,6 @@ const previewTheme = EditorView.theme({
   // 字体与行高由 MarkdownEditor 的 fontCompartment 按模式切换，这里不再重复设置：
   // 同一属性出现在两份主题里时，style-mod 会生成特异性相同的两条规则，谁生效取决于注入顺序。
   '& .cm-content': { maxWidth: 'var(--md-content-w)', margin: '0 auto', padding: '0' },
-  '.cm-gutters': { display: 'none', background: 'transparent', border: 'none' },
   '.cm-activeLine': { background: 'transparent' },
   '&.cm-focused': { outline: 'none' },
   '.cm-cursor': { borderLeftColor: 'var(--ink)', borderLeftWidth: '1.5px' },
@@ -43,8 +52,8 @@ const previewTheme = EditorView.theme({
   '.cm-lp-h2': { padding: '20px 0 8px', fontSize: 'var(--md-h2)', fontWeight: '600', lineHeight: '1.45', textDecoration: 'none', borderBottom: '1px solid var(--line-soft)'},
   '.cm-lp-h3': { padding: '16px 0 6px', fontSize: 'var(--md-h3)', fontWeight: '600', lineHeight: '1.5', textDecoration: 'none'},
   '.cm-lp-h4': { padding: '12px 0 4px', fontSize: 'var(--md-h4)', fontWeight: '600', textDecoration: 'none'},
-  '.cm-lp-h5': { padding: '10px 0 3px', fontSize: '14px', fontWeight: '600', textDecoration: 'none'},
-  '.cm-lp-h6': { padding: '3px 0 1px', fontSize: '13.5px', fontWeight: '600', color: 'var(--ink-2)', textDecoration: 'none'},
+  '.cm-lp-h5': { padding: '10px 0 3px', fontSize: 'var(--md-h5)', fontWeight: '600', textDecoration: 'none'},
+  '.cm-lp-h6': { padding: '3px 0 1px', fontSize: 'var(--md-h6)', fontWeight: '600', color: 'var(--ink-2)', textDecoration: 'none'},
 
   // 默认语法高亮会给标题加下划线，这里连标题里的子元素一起清掉
   '.cm-lp-h1 *, .cm-lp-h2 *, .cm-lp-h3 *, .cm-lp-h4 *, .cm-lp-h5 *, .cm-lp-h6 *': {
@@ -94,7 +103,10 @@ const previewTheme = EditorView.theme({
     bottom: '0',
     boxSizing: 'border-box',
     margin: '0',
-    padding: '12px 14px', // 同 .md-code
+    // 同 .md-code；操作条浮在右上角，不再预留一行。
+    // 显示行号时行号列占 --code-gutter-total，正文要跟着右移
+    padding: '12px 14px',
+    paddingLeft: 'calc(14px + var(--code-gutter-total, 0px))',
     border: '0',
     background: 'transparent',
     // 字看不见、只留光标：用户看到的是下面 <code> 的高亮结果，不是输入框里的纯文本。
@@ -107,7 +119,7 @@ const previewTheme = EditorView.theme({
     WebkitTextFillColor: 'transparent',
     caretColor: 'var(--ink)',
     fontFamily: 'var(--font-mono)',
-    fontSize: '12.5px',
+    fontSize: 'var(--md-code-size)',
     lineHeight: '1.7',
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
@@ -118,9 +130,11 @@ const previewTheme = EditorView.theme({
   },
   // 选区底色压淡：透明字被选中时不能把下面的高亮整个盖住
   '.md-code-edit::selection': { background: 'rgba(64, 120, 220, 0.22)' },
-  // 复制按钮：编辑器里外层用 12px padding 顶替了阅读态的 margin，按钮要跟着下移，
-  // 否则下半截被 <pre> 的灰底盖住、点击也会被吃掉；z-index 再压住编辑用的透明输入框
-  '.cm-content > .md-code-wrap .md-copy': { top: '18px', zIndex: '3' },
+  // 编辑器里外层用 12px padding 顶替了阅读态的 margin，操作条要跟着下移；
+  // z-index 压住编辑用的透明输入框，按钮才点得到
+  '.cm-content > .md-code-wrap .md-code-head': { top: '18px', zIndex: '3' },
+  // 外层 padding 会在 <pre> 下方多出 12px：校验标记要贴住代码块自身的右下角，别掉到外面
+  '.cm-content > .md-code-wrap .md-code-check': { bottom: '15px' },
   // 编辑中给个浅描边，明确「这一块正在改」
   '.md-code-wrap.is-editing .md-code': { borderColor: 'var(--ink-4)' },
   '.cm-content > .md-html-block': {
@@ -227,7 +241,7 @@ const previewTheme = EditorView.theme({
   '.cm-lp-table-menu-sep': { height: '1px', margin: '5px 4px', background: 'var(--line)' },
   // 菜单的目标单元格：菜单会盖住表格一部分，圈出来才知道改的是哪一格
   '.cm-lp-table .is-target': { boxShadow: 'inset 0 0 0 1.5px var(--ink-3)' },
-  '.cm-lp-table table': { borderCollapse: 'collapse', width: '100%', fontSize: '13px' },
+  '.cm-lp-table table': { borderCollapse: 'collapse', width: '100%', fontSize: 'var(--md-table-size)' },
   '.cm-lp-table th, .cm-lp-table td': { border: '1px solid var(--line)', padding: '6px 10px' },
   '.cm-lp-table th': { background: 'var(--hover)', fontWeight: '600' },
   // 单元格就地编辑：输入框盖在原内容上（不透明底色挡住渲染结果），表格结构和尺寸都不变
@@ -282,7 +296,7 @@ const previewTheme = EditorView.theme({
     verticalAlign: 'super',
     cursor: 'pointer'
   },
-  '.cm-lp-fn-def': { fontSize: '12.5px', color: 'var(--ink-3)', paddingTop: '4px' },
+  '.cm-lp-fn-def': { fontSize: 'var(--md-small-size)', color: 'var(--ink-3)', paddingTop: '4px' },
   '.cm-lp-fn-mark': { color: 'var(--ink-3)', paddingRight: '4px' },
   '.cm-lp-quote': { borderLeft: '2px solid var(--line)', paddingLeft: '12px', color: 'var(--ink-3)' },
   // 分割线：纵向间距用 padding，margin 会让下方光标错行
@@ -297,7 +311,7 @@ const previewTheme = EditorView.theme({
     borderRadius: '8px',
     background: 'var(--hover)',
     fontFamily: 'var(--font-sans)',
-    fontSize: '12.5px'
+    fontSize: 'var(--md-small-size)'
   },
   '.cm-lp-pdf-card .nm': { flex: '1', color: 'var(--ink-2)' },
   '.cm-lp-pdf-card button': {
@@ -319,7 +333,7 @@ const previewTheme = EditorView.theme({
     background: 'var(--line-soft)',
     padding: '1px 4px',
     borderRadius: '3px',
-    fontSize: '12.5px'
+    fontSize: 'var(--md-code-size)'
   },
   '.cm-lp-task-done': { color: 'var(--ink-3)', textDecoration: 'line-through' },
   '.cm-lp-check': {
@@ -350,7 +364,7 @@ const previewTheme = EditorView.theme({
     borderRadius: '8px',
     color: 'var(--ink)',
     fontFamily: 'var(--font-mono)',
-    fontSize: '12.5px',
+    fontSize: 'var(--md-code-size)',
     lineHeight: '1.7',
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
@@ -358,6 +372,10 @@ const previewTheme = EditorView.theme({
   },
   '.cm-lp-src.is-editing .cm-lp-src-code': { borderColor: 'var(--ink-4)' },
   '.cm-lp-src code': { background: 'transparent', padding: '0', fontFamily: 'inherit', fontSize: 'inherit', color: 'inherit' },
+  // .md-code-edit 是代码块和源码条共用的透明输入框：代码块顶部要留 30px 给语言栏，
+  // 但源码条没有操作栏、高亮层只有 12px 上内边距。不覆盖的话光标会比可见源码低 18px，
+  // 看起来像「光标没和文字在同一行」。这里把内边距拉回与高亮层一致。
+  '.cm-lp-src .md-code-edit': { padding: '12px 14px', paddingLeft: '14px' },
   // Mermaid / 公式组合块：上面是可选中的源码，下面是持续的渲染结果。
   // 整块用 padding 撑开、不用 margin —— margin 不参与 CM6 的行高测量，会让下方光标错位。
   '.cm-lp-mermaid-block': { boxSizing: 'border-box' },
@@ -412,13 +430,13 @@ const previewTheme = EditorView.theme({
   // Mermaid 图：宽度跟随内容区，过高时横向滚动
   '.cm-lp-mermaid': { padding: '0', overflowX: 'auto', textAlign: 'center' },
   '.cm-lp-mermaid svg': { maxWidth: '100%', height: 'auto' },
-  '.cm-lp-mermaid-loading': { color: 'var(--ink-4)', fontSize: '12px', fontFamily: 'var(--font-sans)' },
+  '.cm-lp-mermaid-loading': { color: 'var(--ink-4)', fontSize: 'var(--md-note-size)', fontFamily: 'var(--font-sans)' },
   '.cm-lp-mermaid-error': {
     padding: '8px 12px',
     border: '1px dashed var(--ink-4)',
     borderRadius: '6px',
     color: 'var(--ink-3)',
-    fontSize: '12px',
+    fontSize: 'var(--md-note-size)',
     fontFamily: 'var(--font-sans)',
     whiteSpace: 'pre-wrap'
   },
@@ -439,7 +457,7 @@ const previewTheme = EditorView.theme({
     background: 'var(--hover)',
     border: '1px solid var(--line)',
     color: 'var(--ink-2)',
-    fontSize: '12px',
+    fontSize: 'var(--md-note-size)',
     lineHeight: '18px',
     cursor: 'pointer'
   },
@@ -489,7 +507,7 @@ const previewTheme = EditorView.theme({
     display: 'inline-flex',
     alignItems: 'center',
     gap: '8px',
-    fontSize: '11px',
+    fontSize: 'var(--md-micro-size)',
     fontFamily: 'var(--font-sans)',
     color: 'var(--ink-3)',
     border: '1px dashed var(--line)',
@@ -603,20 +621,23 @@ class ImageWidget extends WidgetType {
       }
     }
 
-    const reveal = (caret: number): void => {
+    /** 点图片只展开源码显示、不抢焦点；点源码本身才创建编辑框进去改 */
+    const reveal = (caret: number, edit = true): void => {
       activateSourceBlock(entry)
       source.hidden = false
       openSourceFrom = this.from
-      openSourceEditor({
-        view,
-        source,
-        code,
-        from: this.from,
-        codeFrom: this.from,
-        codeTo: this.to,
-        original: this.source,
-        caret
-      })
+      if (edit) {
+        openSourceEditor({
+          view,
+          source,
+          code,
+          from: this.from,
+          codeFrom: this.from,
+          codeTo: this.to,
+          original: this.source,
+          caret
+        })
+      }
       view.requestMeasure()
     }
 
@@ -648,7 +669,7 @@ class ImageWidget extends WidgetType {
       if (revealTimer !== null) clearTimeout(revealTimer)
       revealTimer = setTimeout(() => {
         revealTimer = null
-        if (wrap.isConnected) reveal(this.source.length)
+        if (wrap.isConnected) reveal(this.source.length, false)
       }, 180)
     })
     img.addEventListener('dblclick', (e) => {
@@ -849,11 +870,15 @@ let codeEditor: {
   lang: string
 } | null = null
 
+/** 当前正在编辑的代码块对应的校验小球；输入时跟着刷新 */
+let codeCheckEl: HTMLElement | null = null
+
 function closeCodeEditor(): void {
   if (!codeEditor) return
   const { area, wrap } = codeEditor
   // 先清状态再移除：移除输入框可能触发 blur，不清就会重复提交一次
   codeEditor = null
+  codeCheckEl = null
   area.remove()
   wrap.classList.remove('is-editing')
 }
@@ -927,9 +952,11 @@ function openCodeEditor(
   // 配上同样的 padding 和等宽字体，textarea 里的字符和下面高亮的字符逐个重合
   code.parentElement?.append(area)
   codeEditor = { area, wrap, code, view, codeFrom, original: source, lang }
+  codeCheckEl = wrap.querySelector<HTMLElement>('.md-code-check') ?? null
 
   area.addEventListener('input', () => {
     renderCodeInto(code, area.value, lang)
+    if (codeCheckEl?.isConnected) updateCodeCheck(codeCheckEl, area.value, lang)
   })
 
   area.addEventListener('keydown', (e) => {
@@ -953,10 +980,19 @@ function openCodeEditor(
       return
     }
     if (e.key === 'Tab') {
-      // 代码块里 Tab 就是缩进，不能让它把焦点移走
+      // 敲完缩写按 Tab 自动展开成当前语言的骨架；没匹配就照旧缩进
       e.preventDefault()
       e.stopPropagation()
-      insertAtCaret(area, '  ')
+      if (!autoCompleteAtCaret(area, lang)) {
+        insertAtCaret(area, ' '.repeat(codeBlockOptions.indentWidth))
+      }
+      return
+    }
+    if (e.key === ' ' && (e.ctrlKey || e.metaKey)) {
+      // Ctrl/⌘ + Space 也走同一套自动补全，没有浮层、没有按钮
+      e.preventDefault()
+      e.stopPropagation()
+      autoCompleteAtCaret(area, lang)
       return
     }
     // 其余按键别再冒泡：编辑器的 keymap 会抢 Tab、/、Ctrl+B 这类输入
@@ -1178,7 +1214,7 @@ function openSourceEditor(opts: OpenSourceEditorOptions): void {
     if (e.key === 'Tab') {
       e.preventDefault()
       e.stopPropagation()
-      insertAtCaret(area, '  ')
+      insertAtCaret(area, ' '.repeat(codeBlockOptions.indentWidth))
       return
     }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation()
@@ -1195,7 +1231,38 @@ function openSourceEditor(opts: OpenSourceEditorOptions): void {
   area.setSelectionRange(pos, pos)
 }
 
-/** 代码围栏：整块渲染成灰底代码块，能高亮就高亮，右上角带复制 */
+/** 校验小球：编辑时跟着当前输入实时变化 */
+function updateCodeCheck(el: HTMLElement, code: string, lang: string): void {
+  const issues = checkCode(code, lang)
+  el.classList.toggle('has-issue', issues.length > 0)
+  el.textContent = issues.length ? `⚠ ${issues.length}` : '✓'
+  el.title = issues.length ? issueTitle(issues) : '没有发现基础语法问题'
+}
+
+/**
+ * 自动补全：光标前刚敲完的缩写（log / sysout / main / def…）按 Tab 展开成
+ * 当前语言的常用骨架，不需要额外按钮。没有匹配就返回 false，Tab 照旧缩进。
+ */
+function autoCompleteAtCaret(area: HTMLTextAreaElement, lang: string): boolean {
+  const caret = area.selectionStart
+  if (caret !== area.selectionEnd) return false
+  const match = /(^|[^\w$#])([\w$#]+)$/.exec(area.value.slice(0, caret))
+  if (!match) return false
+  const word = match[2]
+  const snippet = snippetsFor(lang).find((s) => s.label.toLowerCase() === word.toLowerCase())
+  if (!snippet) return false
+
+  const mark = snippet.text.indexOf('|')
+  const text = mark === -1 ? snippet.text : snippet.text.slice(0, mark) + snippet.text.slice(mark + 1)
+  const from = caret - word.length
+  area.setRangeText(text, from, caret, 'end')
+  const pos = mark === -1 ? from + text.length : from + mark
+  area.setSelectionRange(pos, pos)
+  area.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+}
+
+/** 代码围栏：整块渲染成灰底代码块，能高亮就高亮，头部带语言 / 复制，校验浮在右下角 */
 class CodeBlockWidget extends WidgetType {
   constructor(
     /** 围栏块在文档里的起点（含 ``` 那一行） */
@@ -1204,7 +1271,9 @@ class CodeBlockWidget extends WidgetType {
     readonly codeFrom: number,
     readonly code: string,
     readonly lang: string,
-    readonly html: string
+    readonly html: string,
+    /** 代码块设置版本：行号 / 默认语言变化时强制重建 DOM */
+    readonly settingsVersion: number
   ) {
     super()
   }
@@ -1215,7 +1284,8 @@ class CodeBlockWidget extends WidgetType {
       other.from === this.from &&
       other.codeFrom === this.codeFrom &&
       other.code === this.code &&
-      other.lang === this.lang
+      other.lang === this.lang &&
+      other.settingsVersion === this.settingsVersion
     )
   }
 
@@ -1223,6 +1293,90 @@ class CodeBlockWidget extends WidgetType {
     // 输出与分屏阅读完全相同的 class，样式见 styles/markdown-blocks.css
     const wrapper = document.createElement('div')
     wrapper.className = 'md-code-wrap'
+
+    const pre = document.createElement('pre')
+    pre.className = codeBlockOptions.showLineNumbers ? 'md-code has-lines' : 'md-code'
+    if (codeBlockOptions.showLineNumbers) {
+      const lines = document.createElement('span')
+      lines.className = 'md-code-lines'
+      lines.setAttribute('aria-hidden', 'true')
+      lines.textContent = lineNumbersText(this.code)
+      pre.append(lines)
+    }
+    const code = document.createElement('code')
+    if (this.html) {
+      code.className = `hljs language-${normalizeLang(this.lang) || 'text'}`
+      code.innerHTML = this.html
+    } else {
+      code.textContent = this.code
+    }
+    pre.append(code)
+
+    const head = document.createElement('div')
+    head.className = 'md-code-head'
+
+    // 语言按钮：显示的是围栏里写的语言；点开浮层后只改开围栏那一行
+    const langBtn = document.createElement('button')
+    langBtn.type = 'button'
+    langBtn.className = 'md-lang'
+    langBtn.dataset.lang = this.lang
+    langBtn.title = '点击修改代码语言'
+    const langText = document.createElement('span')
+    langText.textContent = langLabel(this.lang)
+    const langCaret = document.createElement('span')
+    langCaret.className = 'md-lang-caret'
+    langCaret.textContent = '▾'
+    langBtn.append(langText, langCaret)
+    langBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+      openLanguagePicker(
+        langBtn,
+        this.lang,
+        (lang) => changeFenceLanguage(view, view.state.doc.lineAt(this.from).number, lang),
+        () => view.focus()
+      )
+    })
+
+    // 基础校验：编辑中以当前输入框内容为准，未编辑时用渲染快照
+    const check = document.createElement('span')
+    check.className = 'md-code-check'
+    const currentCode = (): string => (codeEditor?.code === code ? codeEditor.area.value : this.code)
+    updateCodeCheck(check, this.code, this.lang)
+    check.addEventListener('mousedown', (e) => {
+      e.preventDefault()
+      e.stopPropagation()
+    })
+    check.addEventListener('click', () => {
+      const issues = checkCode(currentCode(), this.lang)
+      if (!issues.length) return
+      const area = codeEditor?.code === code ? codeEditor.area : null
+      openFloatingList(
+        check,
+        {
+          className: 'md-code-issues',
+          placeholder: '基础语法问题',
+          onClose: () => area?.focus(),
+          items: issues.map((issue, i) => ({
+            id: String(i),
+            label: `第 ${issue.line} 行：${issue.message}`,
+            detail: `第 ${issue.column} 列`,
+            value: String(i)
+          }))
+        },
+        (value) => {
+          if (!area) return
+          const issue = issues[Number(value)]
+          if (!issue) return
+          const offset = area.value
+            .split('\n')
+            .slice(0, issue.line - 1)
+            .reduce((n, line) => n + line.length + 1, 0)
+          area.setSelectionRange(offset, offset)
+          area.focus()
+        }
+      )
+    })
 
     const copy = document.createElement('button')
     copy.type = 'button'
@@ -1243,32 +1397,23 @@ class CodeBlockWidget extends WidgetType {
       }, 1200)
     })
 
-    const pre = document.createElement('pre')
-    pre.className = 'md-code'
-    const code = document.createElement('code')
-    if (this.html) {
-      code.className = `hljs language-${this.lang || 'text'}`
-      code.innerHTML = this.html
-    } else {
-      code.textContent = this.code
-    }
-
-    pre.append(code)
-    wrapper.append(copy, pre)
+    // 校验小球浮在代码块右下角，不进头部那一行
+    head.append(langBtn, copy)
+    wrapper.append(head, pre, check)
 
     wrapper.addEventListener('mousedown', (event) => {
       // 只认左键：右键要留给系统菜单
       if (event.button !== 0) return
       const target = event.target as HTMLElement | null
-      // 复制按钮、正在编辑的输入框：交给它们自己处理（输入框还要靠原生行为定位光标）
-      if (target?.closest('.md-copy, .md-code-edit')) return
+      // 头部按钮和正在编辑的输入框：交给它们自己处理（输入框还要靠原生行为定位光标）
+      if (target?.closest('.md-code-head, .md-code-edit')) return
 
       // 必须挡住冒泡：编辑器的 mousedown 处理器会 view.focus()，
       // 那一下会把刚聚焦的输入框顶掉、blur 立刻提交并关掉编辑框
       event.preventDefault()
       event.stopPropagation()
 
-      // 按住 Alt / Ctrl 点：退回「显示源码」，改语言标识这类操作还得看得到围栏行
+      // 按住 Alt / Ctrl 点：退回「显示源码」，手动改围栏行时还能用
       if (event.altKey || event.ctrlKey || event.metaKey) {
         const raw = posFromClick(event, code, this.codeFrom)
         const pos = Math.max(0, Math.min(raw, view.state.doc.length))
@@ -1348,21 +1493,28 @@ class MathBlockWidget extends WidgetType {
       }
     }
 
-    const reveal = (caret: number): void => {
+    /**
+     * 展开源码。edit=false 时只显示、不创建编辑框也不抢焦点：
+     * 点渲染区只该让源码浮出来，光标留在原处；只有点源码本身才进去编辑，
+     * 否则光标会跳到块的上半部分，看起来像凭空多出一行。
+     */
+    const reveal = (caret: number, edit = true): void => {
       activateSourceBlock(entry)
       source.hidden = false
       openSourceFrom = this.from
-      openSourceEditor({
-        view,
-        source,
-        code,
-        from: this.from,
-        codeFrom: this.codeFrom,
-        codeTo: this.codeTo,
-        original: this.source,
-        caret,
-        preview: paint
-      })
+      if (edit) {
+        openSourceEditor({
+          view,
+          source,
+          code,
+          from: this.from,
+          codeFrom: this.codeFrom,
+          codeTo: this.codeTo,
+          original: this.source,
+          caret,
+          preview: paint
+        })
+      }
       view.requestMeasure()
     }
 
@@ -1384,7 +1536,7 @@ class MathBlockWidget extends WidgetType {
     })
     rendered.addEventListener('click', (e) => {
       shield(e)
-      reveal(this.source.length)
+      reveal(this.source.length, false)
     })
     label.addEventListener('click', (e) => {
       shield(e)
@@ -1536,21 +1688,28 @@ class MermaidWidget extends WidgetType {
     }
 
     /** 展开源码并就地编辑；caret 是源码正文里的字符偏移 */
-    const reveal = (caret: number): void => {
+    /**
+     * 展开源码。edit=false 时只显示、不创建编辑框也不抢焦点：
+     * 点渲染区只该让源码浮出来，光标留在原处；只有点源码本身才进去编辑，
+     * 否则光标会跳到块的上半部分，看起来像凭空多出一行。
+     */
+    const reveal = (caret: number, edit = true): void => {
       activateSourceBlock(entry)
       source.hidden = false
       openSourceFrom = this.from
-      openSourceEditor({
-        view,
-        source,
-        code,
-        from: this.from,
-        codeFrom: this.codeFrom,
-        codeTo: this.codeTo,
-        original: this.source,
-        caret,
-        preview: paint
-      })
+      if (edit) {
+        openSourceEditor({
+          view,
+          source,
+          code,
+          from: this.from,
+          codeFrom: this.codeFrom,
+          codeTo: this.codeTo,
+          original: this.source,
+          caret,
+          preview: paint
+        })
+      }
       view.requestMeasure()
     }
 
@@ -1573,7 +1732,7 @@ class MermaidWidget extends WidgetType {
     })
     diagram.addEventListener('click', (e) => {
       shield(e)
-      reveal(this.source.length)
+      reveal(this.source.length, false)
     })
     label.addEventListener('click', (e) => {
       shield(e)
@@ -2712,11 +2871,13 @@ function findRichBlocks(state: EditorState): RichBlock[] {
   return out
 }
 
-/** 代码高亮：语言不认识就返回空串，由 widget 退回纯文本 */
+/** 代码高亮：语言不认识就返回空串，由 widget 退回纯文本；空语言用设置里的默认语言 */
 function highlightCode(code: string, lang: string): string {
-  if (!lang || !hljs.getLanguage(lang)) return ''
+  const raw = normalizeLang(lang) || normalizeLang(codeBlockOptions.defaultLang)
+  const use = raw === 'text' || raw === 'plaintext' ? '' : raw
+  if (!use || !hljs.getLanguage(use)) return ''
   try {
-    return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value
+    return hljs.highlight(code, { language: use, ignoreIllegals: true }).value
   } catch {
     return ''
   }
@@ -2725,7 +2886,11 @@ function highlightCode(code: string, lang: string): string {
 interface MathBlockRange {
   from: number
   to: number
-  /** 正文区间：开围栏换行之后到闭围栏行首，写回源码时只替换这一段 */
+  /**
+   * 正文区间：开围栏换行之后，到闭围栏行首之前（不含正文最后一行末尾的换行）。
+   * 若把换行也算进正文，编辑框里的源码末尾会多出一个空行，光标落到 source.length
+   * 时停在换行之后，看起来和文字错开了一行（像被无形的换行换到了下一行）。
+   */
   codeFrom: number
   codeTo: number
   startLine: number
@@ -2774,7 +2939,10 @@ function findMathBlocks(doc: Text): MathBlockRange[] {
     const openLine = doc.line(n)
     const closeLine = doc.line(end)
     const codeFrom = Math.min(openLine.from + openLine.text.length + 1, closeLine.from)
-    const codeTo = closeLine.from
+    // 闭围栏行首前一个字符是正文最后一行的换行符，不能算进正文：
+    // 否则源码末尾多一个 \n，编辑框凭空多一行空行，光标停到空行上。
+    // 用 max 兜底空公式块（$$ 紧挨着 $$），避免 codeTo 小于 codeFrom。
+    const codeTo = Math.max(codeFrom, closeLine.from - 1)
     out.push({
       from: openLine.from,
       to: closeLine.to,
@@ -2840,7 +3008,8 @@ function buildBlockDecorations(state: EditorState, opts: LivePreviewOptions): De
           block.codeFrom,
           block.text,
           block.lang,
-          highlightCode(block.text, block.lang)
+          highlightCode(block.text, block.lang),
+          codeBlockOptionsVersion
         )
       )
     }
@@ -3320,14 +3489,20 @@ export function livePreview(opts: LivePreviewOptions) {
     ViewPlugin.fromClass(
       class {
         decorations: DecorationSet
+        /** 上一次构建装饰时的代码块设置版本 */
+        private codeSettingsVersion = codeBlockOptionsVersion
 
         constructor(view: EditorView) {
           this.decorations = buildDecorations(view, opts)
         }
 
         update(update: ViewUpdate) {
+          // 设置本身不是文档变化，但改了行号 / 默认语言也得重建代码块 widget
+          const settingsChanged = this.codeSettingsVersion !== codeBlockOptionsVersion
+          if (settingsChanged) this.codeSettingsVersion = codeBlockOptionsVersion
           // 语法树增量解析推进时同样要重算，否则首屏只装饰到已解析的一半
           if (
+            settingsChanged ||
             update.docChanged ||
             update.selectionSet ||
             update.viewportChanged ||

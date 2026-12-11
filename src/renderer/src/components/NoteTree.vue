@@ -210,7 +210,7 @@ function onDrop(e: DragEvent, node: WorkspaceNode) {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: calc(var(--ui-list-row) - 12px);
   padding: 0 6px;
   border-radius: 6px;
   font-size: 13px;

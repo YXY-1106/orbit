@@ -17,10 +17,12 @@ import {
 import { markdown } from '@codemirror/lang-markdown'
 import { livePreview } from '../editor/livePreview'
 import { hydrateMermaid, renderMarkdown } from '../editor/markdownPipeline'
+import { openLanguagePicker } from '../editor/codeLanguagePicker'
+import { changeFenceLanguage } from '../editor/codeFence'
 import { buildPrintableHtml } from '../editor/exportHtml'
 import { dirOf } from '../editor/assets'
 import { editorStates, caret, getText, notes } from '../stores/notes'
-import { workspace } from '../composables/useWorkspace'
+import { setWorkspaceConfig, workspace } from '../composables/useWorkspace'
 import { useKeyCommand } from '../composables/useKeymap'
 import { notesUi } from '../composables/useNotesUi'
 import {
@@ -74,6 +76,49 @@ const previewCompartment = new Compartment()
 /** 字体主题也走 Compartment：切模式时和装饰一起换，避免两套规则打架 */
 const fontCompartment = new Compartment()
 
+/** 工作区设置：制表符宽度 / 自动换行 / 行号各自一个 Compartment，改设置时只重配对应块 */
+const tabSizeCompartment = new Compartment()
+const wrapCompartment = new Compartment()
+const gutterCompartment = new Compartment()
+
+/** basicSetup 自带行号，这里只控制显示与否；!important 用来压过旧主题残留的隐藏规则 */
+function gutterTheme(show: boolean) {
+  if (!show) {
+    return EditorView.theme({ '& .cm-gutters': { display: 'none !important' } })
+  }
+  return EditorView.theme({
+    '& .cm-gutters': {
+      display: 'flex !important',
+      background: 'transparent',
+      color: 'var(--ink-4)',
+      borderRight: 'none'
+    },
+    // 行号左对齐、槽宽固定：数字贴着左边缘成一列，不随位数增加把正文往右推。
+    // 右对齐会让个位数的左边留一大块空白，看起来像悬在半空。
+    '& .cm-lineNumbers .cm-gutterElement': {
+      padding: '0 10px 0 12px',
+      minWidth: '40px',
+      textAlign: 'left',
+      fontVariantNumeric: 'tabular-nums'
+    },
+    '& .cm-activeLineGutter': { background: 'transparent', color: 'var(--ink-2)' }
+  })
+}
+
+function wrapExtension(autoWrap: boolean) {
+  return autoWrap ? EditorView.lineWrapping : []
+}
+
+/** 三项一起重配：切标签 / 切模式时缓存的 state 也要对齐当前设置 */
+function editorPrefsEffects() {
+  const cfg = workspace.config
+  return [
+    tabSizeCompartment.reconfigure(EditorState.tabSize.of(cfg.tabWidth)),
+    wrapCompartment.reconfigure(wrapExtension(cfg.autoWrap)),
+    gutterCompartment.reconfigure(gutterTheme(cfg.showLineNumbers))
+  ]
+}
+
 let view: EditorView | null = null
 let renderTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -106,7 +151,7 @@ const editorTheme = EditorView.theme({
     overflow: 'auto'
   },
   '.cm-content': { maxWidth: '760px', margin: '0 auto', padding: '0' },
-  '.cm-gutters': { display: 'none', background: 'transparent', border: 'none' },
+  // 行号槽的显示与否由 gutterCompartment 单独控制（跟随工作区设置）
   '.cm-activeLine': { background: 'transparent' },
   '&.cm-focused': { outline: 'none' },
   '.cm-cursor': { borderLeftColor: 'var(--ink)', borderLeftWidth: '1.5px' },
@@ -123,9 +168,9 @@ const editorTheme = EditorView.theme({
 /** 源码模式用等宽字体（这是源码该有的样子），预览模式用正文字体 */
 const sourceFontTheme = EditorView.theme({
   '& .cm-scroller': {
-    fontFamily: 'var(--font-mono)',
-    fontSize: '13.5px',
-    lineHeight: '1.9'
+    fontFamily: 'var(--md-mono)',
+    fontSize: 'var(--md-edit-size)',
+    lineHeight: 'var(--md-line)'
   }
 })
 
@@ -264,7 +309,8 @@ const pasteHandler = EditorView.domEventHandlers({
    文档右键菜单：所有命令都直接作用于 CodeMirror 当前文档
    ------------------------------------------------------------------ */
 // flip：靠近窗口右边缘时，二级子菜单改为向左展开
-const docCtx = ref<{ x: number; y: number; flip: boolean } | null>(null)
+// fromGutter：右键落在行号槽时，菜单里多给一项「关闭显示行号」
+const docCtx = ref<{ x: number; y: number; flip: boolean; fromGutter: boolean } | null>(null)
 
 const COPY_AS = [
   { key: 'copy-md', label: 'Markdown 源码', hk: '.md' },
@@ -329,18 +375,29 @@ const SUB_W = 214
 
 function openDocMenu(event: MouseEvent): void {
   if ((event.target as HTMLElement | null)?.closest('input, textarea')) return
+  const fromGutter = !!(event.target as HTMLElement | null)?.closest('.cm-gutters')
   const x = Math.max(8, Math.min(event.clientX, window.innerWidth - CTX_W - 8))
-  const y = Math.max(8, Math.min(event.clientY, window.innerHeight - CTX_H - 8))
+  // 行号专属项会让菜单多一行，靠底边时也要把这段高度算进去
+  const menuH = CTX_H + (fromGutter ? 30 : 0)
+  const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuH - 8))
   docCtx.value = {
     x,
     y,
     // 右侧空间不够容纳子菜单时向左展开
-    flip: x + CTX_W + SUB_W + 16 > window.innerWidth
+    flip: x + CTX_W + SUB_W + 16 > window.innerWidth,
+    fromGutter
   }
 }
 
 function closeDocMenu(): void {
   docCtx.value = null
+}
+
+/** 右键行号菜单里的开关：关掉后行号槽直接从 CodeMirror 里摘掉 */
+async function hideLineNumbers(): Promise<void> {
+  closeDocMenu()
+  if (!workspace.root) return
+  await setWorkspaceConfig({ showLineNumbers: false })
 }
 
 /** 点空白处同时收起右键菜单与斜杠/双链浮层（菜单自身会 stop 掉冒泡） */
@@ -353,11 +410,9 @@ function onDocMenuKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') closeDocMenu()
 }
 
-/** 专注 / 打字机模式只给 CM 根节点加 class，具体表现全交给 CSS */
+/** 专注 / 打字机的开关 class 由模板绑定在 .editor-host 上，这里只处理打字机的滚动 */
 function syncEditorModes(): void {
   if (!view) return
-  view.dom.classList.toggle('focus-mode', notesUi.focusMode)
-  view.dom.classList.toggle('typewriter-mode', notesUi.typewriterMode)
   if (notesUi.typewriterMode) centerCursor()
 }
 
@@ -372,6 +427,49 @@ function centerCursor(): void {
 
 watch(() => notesUi.focusMode, syncEditorModes)
 watch(() => notesUi.typewriterMode, syncEditorModes)
+
+/** 工作区设置变化：只重配对应 Compartment，不打断正在输入的文档与撤销历史 */
+watch(
+  () => [
+    workspace.config.tabWidth,
+    workspace.config.autoWrap,
+    workspace.config.showLineNumbers,
+    // 正文字号 / 行高变化会连带标题、表格、代码、公式一起变，重新测量行高避免光标错位
+    workspace.config.bodyFontSize,
+    workspace.config.lineHeight
+  ],
+  () => {
+    if (!view) return
+    view.dispatch({ effects: editorPrefsEffects() })
+    view.requestMeasure()
+    editorStates.set(props.relPath, view.state)
+  }
+)
+
+/**
+ * 代码块设置变化：实时预览靠空事务让 ViewPlugin 检测到版本变化并重建装饰；
+ * 分屏右侧是静态 HTML，直接重新渲染整篇（120ms 防抖不必要，这是低频操作）。
+ */
+watch(
+  () => [
+    workspace.config.codeShowLineNumbers,
+    workspace.config.codeDefaultLang,
+    workspace.config.codeIndentWidth,
+    workspace.config.codeWrap
+  ],
+  () => {
+    if (view && props.mode === 'live') view.dispatch({})
+    if (props.mode === 'split') renderNow(getText(props.relPath))
+  }
+)
+
+/** 重新打开同步滚动时立即把右侧预览拉到同一比例 */
+watch(
+  () => workspace.config.syncScroll,
+  (enabled) => {
+    if (enabled && props.mode === 'split') void nextTick(syncScroll)
+  }
+)
 
 async function runDocAction(action: string): Promise<void> {
   if (!view) return
@@ -690,9 +788,14 @@ function closeFloat(): void {
 /** 分屏预览前先去掉 frontmatter，并把笔记语法转成可视元素 */
 function renderPreview(text: string): string {
   let body = text
+  // 切掉 frontmatter 后 token.map 的行号会前移，记下偏移才能把语言按钮对回源码
+  let lineOffset = 0
   if (/^---\r?\n/.test(body)) {
     const end = body.indexOf('\n---', 3)
-    if (end !== -1) body = body.slice(end + 4)
+    if (end !== -1) {
+      lineOffset = body.slice(0, end + 4).split('\n').length
+      body = body.slice(end + 4)
+    }
   }
   // 双链和 ==高亮== 是笔记自己的语法，先转成 HTML 再交给通用管线
   body = body.replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
@@ -704,7 +807,7 @@ function renderPreview(text: string): string {
     const label = (parts[1] ?? parts[0]).trim()
     return `<span class="wl" data-wikilink="${target}">${label}</span>`
   })
-  return renderMarkdown(body, dirOf(props.relPath))
+  return renderMarkdown(body, dirOf(props.relPath), lineOffset)
 }
 
 /** 渲染结果上屏后补一次 Mermaid 渲染：图是异步生成的，必须等 DOM 存在 */
@@ -735,6 +838,21 @@ function renderNow(text: string): void {
 function onPreviewClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
   if (!target) return
+
+  const langBtn = target.closest('.md-lang') as HTMLElement | null
+  if (langBtn && view) {
+    event.preventDefault()
+    event.stopPropagation()
+    const line = Number(langBtn.dataset.fenceLine ?? '')
+    const editor = view
+    openLanguagePicker(
+      langBtn,
+      langBtn.dataset.lang ?? '',
+      (lang) => changeFenceLanguage(editor, line, lang),
+      () => editor.focus()
+    )
+    return
+  }
 
   const copy = target.closest('.md-copy') as HTMLElement | null
   if (copy) {
@@ -798,7 +916,7 @@ async function buildExportHtml(): Promise<{ title: string; html: string }> {
 
 /** 编辑区滚动时按比例带动右侧预览 */
 function syncScroll(): void {
-  if (props.mode !== 'split' || !view || !previewEl.value) return
+  if (props.mode !== 'split' || !workspace.config.syncScroll || !view || !previewEl.value) return
   const scroller = view.scrollDOM
   const max = scroller.scrollHeight - scroller.clientHeight
   if (max <= 0) return
@@ -860,7 +978,8 @@ function syncModeToView(): void {
   view.dispatch({
     effects: [
       fontCompartment.reconfigure(fontTheme(mode)),
-      previewCompartment.reconfigure(previewExtensions(mode))
+      previewCompartment.reconfigure(previewExtensions(mode)),
+      ...editorPrefsEffects()
     ]
   })
   // reconfigure 本身不进 updateListener 的缓存分支，这里主动更新一次缓存，
@@ -874,10 +993,12 @@ function createState(relPath: string): EditorState {
     extensions: [
       basicSetup,
       markdown(),
-      EditorView.lineWrapping,
       editorTheme,
       fontCompartment.of(fontTheme(props.mode)),
       previewCompartment.of(previewExtensions(props.mode)),
+      gutterCompartment.of(gutterTheme(workspace.config.showLineNumbers)),
+      wrapCompartment.of(wrapExtension(workspace.config.autoWrap)),
+      tabSizeCompartment.of(EditorState.tabSize.of(workspace.config.tabWidth)),
       // 搜索状态与高亮：面板换成隐藏空壳，真正的界面是 .findbar
       search({
         createPanel: () => {
@@ -1205,7 +1326,12 @@ defineExpose({ focusLine, buildExportHtml, openFind })
     </div>
 
     <div class="editor-wrap" :class="{ split: props.mode === 'split' }">
-      <div ref="host" class="editor-host" @contextmenu.prevent="openDocMenu" />
+      <div
+        ref="host"
+        class="editor-host"
+        :class="{ 'focus-mode': notesUi.focusMode, 'typewriter-mode': notesUi.typewriterMode }"
+        @contextmenu.prevent="openDocMenu"
+      />
       <div v-if="props.mode === 'split'" ref="previewEl" class="md-preview" v-html="rendered" @click="onPreviewClick" />
 
       <!-- 图片 / 图表放大层：点任意处关闭 -->
@@ -1225,6 +1351,10 @@ defineExpose({ focusLine, buildExportHtml, openFind })
       @click.stop
       @contextmenu.prevent
     >
+      <template v-if="docCtx.fromGutter">
+        <div class="dc-item" @click="hideLineNumbers">关闭显示行号</div>
+        <div class="dc-sep" />
+      </template>
       <div class="dc-item" @click="runDocAction('cut')">剪切<span class="dc-hk">Ctrl+X</span></div>
       <div class="dc-item" @click="runDocAction('copy')">复制<span class="dc-hk">Ctrl+C</span></div>
       <div class="dc-item" @click="runDocAction('paste-md')">粘贴<span class="dc-hk">Ctrl+V</span></div>
@@ -1440,15 +1570,18 @@ defineExpose({ focusLine, buildExportHtml, openFind })
   height: 100%;
 }
 
-/* 专注模式：只让当前行保持正常亮度 */
-.editor-host :deep(.cm-editor.focus-mode .cm-line) {
+/* 专注模式：只让当前行保持正常亮度。
+   class 挂在 .editor-host（Vue 控制）而不是 .cm-editor：CM6 会在焦点变化、
+   setState 时重建根节点类名，早期把 class 加在 .cm-editor 上会被冲掉，
+   表现就是「点一下页面专注模式就失效」。放在宿主元素上 CM6 碰不到。 */
+.editor-host.focus-mode :deep(.cm-line) {
   opacity: .32;
   transition: opacity .14s;
 }
-.editor-host :deep(.cm-editor.focus-mode .cm-activeLine) {
+.editor-host.focus-mode :deep(.cm-activeLine) {
   opacity: 1;
 }
-.editor-host :deep(.cm-editor.typewriter-mode .cm-cursor) {
+.editor-host.typewriter-mode :deep(.cm-cursor) {
   border-left-width: 2px;
 }
 
@@ -1654,6 +1787,27 @@ defineExpose({ focusLine, buildExportHtml, openFind })
   color: var(--ink);
 }
 
+.md-preview :deep(h4) {
+  font-size: var(--md-h4);
+  font-weight: 600;
+  margin: 12px 0 4px;
+  color: var(--ink);
+}
+
+.md-preview :deep(h5) {
+  font-size: var(--md-h5);
+  font-weight: 600;
+  margin: 10px 0 3px;
+  color: var(--ink);
+}
+
+.md-preview :deep(h6) {
+  font-size: var(--md-h6);
+  font-weight: 600;
+  margin: 3px 0 1px;
+  color: var(--ink-2);
+}
+
 .md-preview :deep(p) {
   margin-bottom: var(--md-gap);
 }
@@ -1676,7 +1830,7 @@ defineExpose({ focusLine, buildExportHtml, openFind })
 
 .md-preview :deep(code) {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: var(--md-code-size);
   background: var(--line-soft);
   padding: 1px 5px;
   border-radius: 4px;
@@ -1748,7 +1902,7 @@ defineExpose({ focusLine, buildExportHtml, openFind })
   border-collapse: collapse;
   width: 100%;
   margin: 12px 0;
-  font-size: 13px;
+  font-size: var(--md-table-size);
 }
 
 .md-preview :deep(th),
