@@ -169,6 +169,29 @@ export function blockKeymap(): () => void {
    ------------------------------------------------------------------ */
 
 /**
+ * 注册一个动作的处理器，返回注销函数。
+ * 给非 Vue 模块（例如编辑器 widget）用；组件优先用下面的 useKeyCommand。
+ */
+export function registerCommand(action: KeybindingAction | KeybindingAction[], handler: CommandHandler): () => void {
+  const ids = Array.isArray(action) ? action : [action]
+  for (const id of ids) {
+    if (!(id in KEYBINDING_META)) console.warn(`未知的快捷键动作：${id}`)
+    const list = handlers.get(id) ?? []
+    list.push(handler)
+    handlers.set(id, list)
+  }
+  return () => {
+    for (const id of ids) {
+      const list = handlers.get(id)
+      if (!list) continue
+      const index = list.indexOf(handler)
+      if (index >= 0) list.splice(index, 1)
+      if (!list.length) handlers.delete(id)
+    }
+  }
+}
+
+/**
  * 注册一个动作的处理器，组件卸载时自动注销。
  * 同一个动作可以被多个组件注册，按注册顺序依次尝试，第一条返回 true 的生效。
  */

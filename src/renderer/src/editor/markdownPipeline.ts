@@ -117,6 +117,34 @@ md.renderer.rules.blockquote_close = (tokens, idx, options, _env, self) => {
 type InlineRule = Parameters<typeof md.inline.ruler.push>[1]
 type BlockRule = Parameters<typeof md.block.ruler.before>[2]
 
+// 行内高亮：markdown-it 默认不认识 `==文字==`，编辑器源码装饰却早就按它渲染了。
+// 这里补一条行内规则，让表格单元格、分屏预览和导出 HTML 都走同一套语义。
+const orbitHighlight: InlineRule = (state, silent) => {
+  const start = state.pos
+  if (!state.src.startsWith('==', start)) return false
+  if (start > 0 && state.src[start - 1] === '\\') return false
+
+  const contentStart = start + 2
+  let close = state.src.indexOf('==', contentStart)
+  while (close !== -1) {
+    if (close + 2 <= state.posMax && state.src[close - 1] !== '\\') break
+    close = state.src.indexOf('==', close + 2)
+  }
+  if (close === -1 || close + 2 > state.posMax || close === contentStart) return false
+
+  const content = state.src.slice(contentStart, close)
+  if (!content.trim() || content.includes('\n')) return false
+  if (silent) return true
+
+  state.push('mark_open', 'mark', 1)
+  // 内容递归解析：高亮里还能继续写粗体、链接、行内代码等
+  state.md.inline.parse(content, state.md, state.env, state.tokens)
+  state.push('mark_close', 'mark', -1)
+  state.pos = close + 2
+  return true
+}
+md.inline.ruler.before('text', 'orbit-highlight', orbitHighlight)
+
 const mathInline: InlineRule = (state, silent) => {
   const start = state.pos
   if (state.src[start] !== '$') return false

@@ -1,4 +1,4 @@
-import { ClipboardItem, clipboard, contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
   AutoLaunchState,
@@ -114,26 +114,13 @@ const api = {
     cancelNote: (id: number): Promise<void> => ipcRenderer.invoke('window:cancelNote', id)
   },
 
-  /** 文档右键菜单用的剪贴板能力；比浏览器 API 在 Electron 里更稳 */
+  /** 文档右键菜单用的剪贴板能力；沙箱 preload 拿不到 clipboard 模块，统一走主进程 */
   clipboard: {
-    readText: (): Promise<string> => clipboard.readText(),
-    writeText: (text: string): Promise<void> => clipboard.writeText(text),
-    readHtml: async (): Promise<string> => {
-      const items = await clipboard.read()
-      for (const item of items) {
-        if (!item.types.includes('text/html')) continue
-        const blob = await item.getType('text/html')
-        return blob.text()
-      }
-      return ''
-    },
+    readText: (): Promise<string> => ipcRenderer.invoke('clipboard:readText'),
+    writeText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:writeText', text),
+    readHtml: (): Promise<string> => ipcRenderer.invoke('clipboard:readHtml'),
     writeRich: (text: string, html: string): Promise<void> =>
-      clipboard.write([
-        new ClipboardItem({
-          'text/plain': text,
-          'text/html': html
-        })
-      ])
+      ipcRenderer.invoke('clipboard:writeRich', text, html)
   },
 
   settings: {

@@ -64,6 +64,9 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { border: 1px solid #e4e7eb; padding: 6px 10px; text-align: left; }
 th { background: #f7f8fa; font-weight: 600; }
 mark { background: #e9edf1; border-radius: 3px; padding: 0 2px; }
+u, ins { text-decoration: underline; }
+sup { font-size: 0.75em; vertical-align: super; }
+sub { font-size: 0.75em; vertical-align: sub; }
 /* 导出稿不显示代码块的交互元素（语言按钮 / 复制 / 右下角校验小球） */
 .md-code-head,
 .md-code-check { display: none !important; }

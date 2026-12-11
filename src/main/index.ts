@@ -1,6 +1,8 @@
 import {
   app,
   BrowserWindow,
+  ClipboardItem,
+  clipboard,
   globalShortcut,
   ipcMain,
   Menu,
@@ -320,6 +322,30 @@ app.on('window-all-closed', () => {
 })
 
 function registerIpc() {
+  // 沙箱 preload 里拿不到 clipboard 模块，剪贴板统一由主进程代理。
+  // 之前 preload 直接调用 clipboard 会在复制时抛错，菜单点了却没有任何效果。
+  ipcMain.handle('clipboard:readText', () => clipboard.readText())
+  ipcMain.handle('clipboard:writeText', (_e, text: unknown) =>
+    clipboard.writeText(String(text ?? ''))
+  )
+  ipcMain.handle('clipboard:readHtml', async () => {
+    const items = await clipboard.read()
+    for (const item of items) {
+      if (!item.types.includes('text/html')) continue
+      const blob = await item.getType('text/html')
+      return blob.text()
+    }
+    return ''
+  })
+  ipcMain.handle('clipboard:writeRich', (_e, text: unknown, html: unknown) =>
+    clipboard.write([
+      new ClipboardItem({
+        'text/plain': String(text ?? ''),
+        'text/html': String(html ?? '')
+      })
+    ])
+  )
+
   ipcMain.handle('window:minimize', (e) => {
     BrowserWindow.fromWebContents(e.sender)?.minimize()
   })

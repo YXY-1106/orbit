@@ -18,6 +18,9 @@
   --line-soft: #f0f2f5;
   --hover: #f7f8fa;
   --active: #ebedf0;
+  /* 文本选区底色：全站唯一选区色（半透明蓝，压在文字下方不盖住高亮）。
+     编辑器正文、代码块、表格单元格输入框、所有 input/textarea 必须共用此令牌。 */
+  --selection: rgba(64, 120, 220, 0.22);
 
   /* 红色主题 - 用于删除和关闭按钮 */
   --danger: #e74c3c;
@@ -125,6 +128,13 @@ input,
 textarea,
 [contenteditable="true"] {
   user-select: text;
+}
+
+/* 全站统一的文本选中底色。
+   CM6 的获焦选区会用 `background-color: highlight !important` 覆盖，
+   对应编辑器主题里已用同一令牌写高特异性覆盖，这里兜住普通 DOM 与输入框。 */
+::selection {
+  background: var(--selection) !important;
 }
 
 /* 拖动分隔条期间：整页锁定光标与文本选择。

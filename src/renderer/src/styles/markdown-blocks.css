@@ -417,7 +417,8 @@
   z-index: 60;
   min-width: 176px;
   max-height: 70vh;
-  overflow-y: auto;
+  /* 二级菜单要能溢出到主菜单右侧，这里不能裁切 */
+  overflow: visible;
   padding: 5px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -432,7 +433,8 @@
 }
 
 .cm-lp-ctx-item {
-  display: block;
+  display: flex;
+  align-items: center;
   width: 100%;
   padding: 5px 8px;
   border: 0;
@@ -460,8 +462,59 @@
   color: var(--danger);
 }
 
+/* hover 不能把危险项从红色改回普通文字色 */
+.cm-lp-ctx-item.danger:hover:not(:disabled),
+.cm-lp-ctx-item.danger:focus-visible {
+  color: var(--danger);
+}
+
 .cm-lp-ctx-sep {
   height: 1px;
   margin: 5px 4px;
   background: var(--line);
+}
+
+/* 文本样式二级菜单：悬停 / 点击 / 键盘聚焦都能展开 */
+.cm-lp-ctx-sub {
+  position: relative;
+}
+
+.cm-lp-ctx-item .key-hint {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--ink-4);
+  font-size: 11px;
+}
+
+.cm-lp-ctx-sub-trigger::after {
+  content: '›';
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--ink-4);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.cm-lp-ctx-submenu {
+  display: none;
+  position: absolute;
+  z-index: 61;
+  left: calc(100% - 4px);
+  top: -5px;
+  min-width: 132px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 8px 24px rgba(10, 15, 22, 0.14), 0 2px 6px rgba(10, 15, 22, 0.08);
+}
+
+.cm-lp-ctx-sub.is-open > .cm-lp-ctx-submenu,
+.cm-lp-ctx-sub:focus-within > .cm-lp-ctx-submenu {
+  display: block;
+}
+
+.cm-lp-ctx-submenu.to-left {
+  left: auto;
+  right: calc(100% - 4px);
 }

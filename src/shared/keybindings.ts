@@ -235,7 +235,107 @@ const ACTIONS = {
     defaults: ['Ctrl', 'Alt', 'H']
   },
 
+  /* ---------------- 表格（选中单元格后生效，与编辑器动作同域） ---------------- */
+  'table.copy': {
+    scope: 'editor',
+    group: 'editor',
+    name: '复制整张表格',
+    desc: '选中表格后生效，复制当前表格源码',
+    defaults: ['Ctrl', 'Shift', 'C']
+  },
+  'table.copy-selection': {
+    scope: 'editor',
+    group: 'editor',
+    name: '复制选中单元格',
+    defaults: ['Ctrl', 'C']
+  },
+  'table.paste': {
+    scope: 'editor',
+    group: 'editor',
+    name: '粘贴到选中单元格',
+    defaults: ['Ctrl', 'V']
+  },
+  'table.cut': {
+    scope: 'editor',
+    group: 'editor',
+    name: '剪切选中单元格',
+    defaults: ['Ctrl', 'X']
+  },
+  'table.clear': {
+    scope: 'editor',
+    group: 'editor',
+    name: '清空选中单元格',
+    defaults: ['Delete']
+  },
+  'table.delete-cells': {
+    scope: 'editor',
+    group: 'editor',
+    name: '删除选中单元格',
+    desc: '删除后右侧单元格整体左移',
+    defaults: ['Ctrl', 'Shift', 'Delete']
+  },
+  'table.align-left': {
+    scope: 'editor',
+    group: 'editor',
+    name: '单元格左对齐',
+    defaults: ['Ctrl', 'Shift', 'L']
+  },
+  'table.align-center': {
+    scope: 'editor',
+    group: 'editor',
+    name: '单元格居中对齐',
+    defaults: ['Ctrl', 'Shift', 'E']
+  },
+  'table.align-right': {
+    scope: 'editor',
+    group: 'editor',
+    name: '单元格右对齐',
+    defaults: ['Ctrl', 'Shift', 'R']
+  },
+  'table.align-none': {
+    scope: 'editor',
+    group: 'editor',
+    name: '清除单元格对齐',
+    defaults: ['Ctrl', 'Shift', '9']
+  },
+  'table.row-above': {
+    scope: 'editor',
+    group: 'editor',
+    name: '上方插入行',
+    defaults: ['Ctrl', 'Alt', 'Up']
+  },
+  'table.row-below': {
+    scope: 'editor',
+    group: 'editor',
+    name: '下方插入行',
+    defaults: ['Ctrl', 'Alt', 'Down']
+  },
+  'table.col-left': {
+    scope: 'editor',
+    group: 'editor',
+    name: '左侧插入列',
+    defaults: ['Ctrl', 'Alt', 'Left']
+  },
+  'table.col-right': {
+    scope: 'editor',
+    group: 'editor',
+    name: '右侧插入列',
+    defaults: ['Ctrl', 'Alt', 'Right']
+  },
+
   /* ---------------- 编辑器 ---------------- */
+  'editor.highlight': {
+    scope: 'editor',
+    group: 'editor',
+    name: '高亮',
+    defaults: ['Ctrl', 'Shift', 'H']
+  },
+  'editor.clear-format': {
+    scope: 'editor',
+    group: 'editor',
+    name: '清除格式',
+    defaults: ['Ctrl', 'Shift', '0']
+  },
   'editor.bold': {
     scope: 'editor',
     group: 'editor',
@@ -260,6 +360,24 @@ const ACTIONS = {
     group: 'editor',
     name: '行内代码',
     defaults: ['Ctrl', 'E']
+  },
+  'editor.underline': {
+    scope: 'editor',
+    group: 'editor',
+    name: '下划线',
+    defaults: ['Ctrl', 'Shift', 'U']
+  },
+  'editor.superscript': {
+    scope: 'editor',
+    group: 'editor',
+    name: '上标',
+    defaults: ['Ctrl', 'Shift', 'P']
+  },
+  'editor.subscript': {
+    scope: 'editor',
+    group: 'editor',
+    name: '下标',
+    defaults: ['Ctrl', 'Shift', 'B']
   },
   'editor.link': {
     scope: 'editor',

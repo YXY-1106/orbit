@@ -18,6 +18,8 @@ import { checkCode, issueTitle, snippetsFor } from './codeAssist'
 import { openLanguagePicker } from './codeLanguagePicker'
 import { openFloatingList } from './floatingList'
 import { changeFenceLanguage } from './codeFence'
+import { keymap, registerCommand } from '../composables/useKeymap'
+import type { KeybindingAction } from '../../../shared/keybindings'
 
 /**
  * 实时预览：Obsidian 式的「同一块编辑器 + 装饰」。
@@ -46,7 +48,7 @@ const previewTheme = EditorView.theme({
   '.cm-activeLine': { background: 'transparent' },
   '&.cm-focused': { outline: 'none' },
   '.cm-cursor': { borderLeftColor: 'var(--ink)', borderLeftWidth: '1.5px' },
-  '.cm-selectionBackground, & ::selection': { background: '#e3e7ec !important' },
+  '.cm-selectionBackground, & ::selection': { background: 'var(--selection) !important' },
 
   // 标题的上下留白用 padding 表达（CM6 里 margin 不参与行高测量，会点错位置）
   '.cm-lp-h1': { padding: '22px 0 8px', fontSize: 'var(--md-h1)', fontWeight: '600', lineHeight: '1.4', textDecoration: 'none'},
@@ -65,7 +67,15 @@ const previewTheme = EditorView.theme({
     borderBottom: '1px dashed var(--ink-4)',
     cursor: 'pointer'
   },
-  '.cm-lp-highlight': { background: '#e9edf1', borderRadius: '3px', padding: '0 1px' },
+  '.cm-lp-highlight, .cm-lp-table mark': {
+    background: '#e9edf1',
+    borderRadius: '3px',
+    padding: '0 2px',
+    color: 'var(--ink)'
+  },
+  '.cm-lp-table u, .cm-lp-table ins': { textDecoration: 'underline' },
+  '.cm-lp-table sup': { fontSize: '0.75em', verticalAlign: 'super' },
+  '.cm-lp-table sub': { fontSize: '0.75em', verticalAlign: 'sub' },
   '.cm-lp-flash': { borderLeft: '2px solid var(--ink-4)', paddingLeft: '10px' },
   '.cm-lp-flash-sep': { color: 'var(--ink-4)' },
   // 外层只做定位锚点，横向滚动交给内层：
@@ -134,12 +144,13 @@ const previewTheme = EditorView.theme({
   },
   // 选区底色压淡：透明字被选中时不能把下面的高亮整个盖住。
   // 两处覆盖缺一不可：
-  // 1. 编辑器主题 `& ::selection` 给的是不透明 #e3e7ec !important；
+  // 1. 编辑器主题 `& ::selection` 原本给的是不透明底色 !important；
   // 2. CM 默认主题还有 `.cm-content :focus::selection { background-color: highlight !important }`，
   //    特异性比上面那条更高，聚焦代码块/公式源码时会盖出一块实心蓝。
-  '.md-code-edit::selection': { background: 'rgba(64, 120, 220, 0.22) !important' },
+  // 现在统一引用 --selection（设计规范规定的唯一选区色），新增控件也都照此写。
+  '.md-code-edit::selection': { background: 'var(--selection) !important' },
   '& .cm-content .md-code-edit::selection, & .cm-content .md-code-edit:focus::selection': {
-    backgroundColor: 'rgba(64, 120, 220, 0.22) !important'
+    backgroundColor: 'var(--selection) !important'
   },
   // 编辑器里外层用 12px padding 顶替了阅读态的 margin，操作条要跟着下移；
   // z-index 压住编辑用的透明输入框，按钮才点得到
@@ -290,7 +301,8 @@ const previewTheme = EditorView.theme({
   },
   '.cm-lp-table-menu-head': { padding: '4px 8px 5px', fontSize: '11px', color: 'var(--ink-4)' },
   '.cm-lp-table-menu button': {
-    display: 'block',
+    display: 'flex',
+    alignItems: 'center',
     width: '100%',
     padding: '5px 8px',
     border: '0',
@@ -308,6 +320,12 @@ const previewTheme = EditorView.theme({
     color: 'var(--ink)'
   },
   '.cm-lp-table-menu button:disabled': { color: 'var(--ink-4)', cursor: 'default' },
+  '.cm-lp-table-menu .key-hint': {
+    marginLeft: 'auto',
+    paddingLeft: '16px',
+    color: 'var(--ink-4)',
+    fontSize: '11px'
+  },
   '.cm-lp-table-menu-sep': { height: '1px', margin: '5px 4px', background: 'var(--line)' },
   // 菜单的目标单元格：菜单会盖住表格一部分，圈出来才知道改的是哪一格
   '.cm-lp-table .is-target': { boxShadow: 'inset 0 0 0 1.5px var(--ink-3)' },
@@ -348,6 +366,12 @@ const previewTheme = EditorView.theme({
     color: 'var(--ink)',
     font: 'inherit',
     zIndex: '3'
+  },
+  // 单元格输入框选区统一用 --selection；CM 的 `.cm-content :focus::selection`
+  // 会盖出深蓝，这里用同等结构的高特异性覆盖把它压回规范色。
+  '.cm-lp-table-cell-input::selection': { background: 'var(--selection) !important' },
+  '& .cm-content .cm-lp-table-cell-input::selection, & .cm-content .cm-lp-table-cell-input:focus::selection': {
+    backgroundColor: 'var(--selection) !important'
   },
   '.cm-lp-link': {
     color: 'var(--ink)',
@@ -2120,15 +2144,53 @@ function joinRows(rows: string[][]): string {
   return rows.map((cells) => `| ${cells.join(' | ')} |`).join('\n')
 }
 
-/** 剪贴板：优先走 Electron 主进程 API，浏览器环境退回 navigator.clipboard */
-async function writeTableClipboard(text: string): Promise<void> {
-  if (window.orbit?.clipboard?.writeText) return window.orbit.clipboard.writeText(text)
-  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text)
+/** 剪贴板：Electron API → navigator → execCommand 逐级兜底，返回是否写入成功 */
+async function writeTableClipboard(text: string): Promise<boolean> {
+  try {
+    if (window.orbit?.clipboard?.writeText) {
+      await window.orbit.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // 权限或服务异常时继续走浏览器兜底，不能让「复制表格」静默失败
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // 同上
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.top = '-1000px'
+    area.style.opacity = '0'
+    document.body.append(area)
+    area.select()
+    area.setSelectionRange(0, text.length)
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
 }
 
 async function readTableClipboard(): Promise<string> {
-  if (window.orbit?.clipboard?.readText) return window.orbit.clipboard.readText()
-  if (navigator.clipboard?.readText) return navigator.clipboard.readText()
+  try {
+    if (window.orbit?.clipboard?.readText) return await window.orbit.clipboard.readText()
+  } catch {
+    // 主进程读取失败时退回浏览器 API
+  }
+  try {
+    if (navigator.clipboard?.readText) return await navigator.clipboard.readText()
+  } catch {
+    // 没有权限就当剪贴板为空
+  }
   return ''
 }
 
@@ -2264,7 +2326,16 @@ type TableCellAction =
   | 'formatItalic'
   | 'formatStrike'
   | 'formatHighlight'
+  | 'formatUnderline'
+  | 'formatSuperscript'
+  | 'formatSubscript'
+  | 'formatCode'
   | 'formatClear'
+  // 单元格级对齐：Markdown 分隔行只能控制整列，单格对齐只能写进单元格的 HTML
+  | 'cellAlignLeft'
+  | 'cellAlignCenter'
+  | 'cellAlignRight'
+  | 'cellAlignNone'
 
 /** 工具栏里的对齐操作：改分隔行对应列的标记，不影响单元格内容 */
 type TableAlign = 'left' | 'center' | 'right' | 'none'
@@ -2297,17 +2368,56 @@ function normalizeCellSelection(
   }
 }
 
+/** 单元格级对齐写成行内 HTML：Markdown 的分隔行只能控制整列，做不到只改一格 */
+type CellAlign = 'left' | 'center' | 'right' | 'none'
+const CELL_ALIGN_WRAP = /^<span style="display:block;text-align:(left|center|right)">([\s\S]*)<\/span>$/
+
+/** 拆掉对齐包装，编辑框里只显示正文；同时把原对齐方式带回来，提交时再套上 */
+function splitCellAlign(text: string): { text: string; align: CellAlign } {
+  const match = CELL_ALIGN_WRAP.exec(text.trim())
+  if (!match) return { text, align: 'none' }
+  return { text: match[2], align: match[1] as CellAlign }
+}
+
+/** 套 / 换 / 脱单元格对齐；重复设置同一种对齐不会产生嵌套 */
+function alignCellText(text: string, align: CellAlign): string {
+  const { text: plain } = splitCellAlign(text)
+  if (align === 'none') return plain
+  return `<span style="display:block;text-align:${align}">${plain}</span>`
+}
+
 /** 给单个单元格套 / 脱行内 Markdown 标记；clear 会剥掉常见格式 */
 function formatCellText(text: string, action: TableCellAction): string {
   if (action === 'clearCells' || action === 'deleteCells') return text
-  const markers: Partial<Record<TableCellAction, string>> = {
-    formatBold: '**',
-    formatItalic: '*',
-    formatStrike: '~~',
-    formatHighlight: '=='
+  if (
+    action === 'cellAlignLeft' ||
+    action === 'cellAlignCenter' ||
+    action === 'cellAlignRight' ||
+    action === 'cellAlignNone'
+  ) {
+    const align: CellAlign =
+      action === 'cellAlignLeft' ? 'left'
+      : action === 'cellAlignCenter' ? 'center'
+      : action === 'cellAlignRight' ? 'right'
+      : 'none'
+    return alignCellText(text, align)
   }
+  // 与编辑器顶部工具栏共用同一套标记：下划线 / 上下标直接写 HTML，
+  // 高亮写 `==`，由 markdown 管线统一渲染成 <mark>。
+  const markers: Partial<Record<TableCellAction, [open: string, close: string]>> = {
+    formatBold: ['**', '**'],
+    formatItalic: ['*', '*'],
+    formatStrike: ['~~', '~~'],
+    formatHighlight: ['==', '=='],
+    formatUnderline: ['<u>', '</u>'],
+    formatSuperscript: ['<sup>', '</sup>'],
+    formatSubscript: ['<sub>', '</sub>'],
+    formatCode: ['`', '`']
+  }
+  // 先拆掉对齐包装再处理格式，否则加粗会把整段 HTML 一起套进 **，** 里
+  const { text: base, align } = splitCellAlign(text)
   if (action === 'formatClear') {
-    return text
+    return base
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/\[([^\]]*)\]\(([^)]*)\)/g, '$1')
       .replace(/==([^=]+)==/g, '$1')
@@ -2315,17 +2425,19 @@ function formatCellText(text: string, action: TableCellAction): string {
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/~~([^~]+)~~/g, '$1')
       .replace(/\*([^*]+)\*/g, '$1')
-      .replace(/<\/?(?:sup|sub|mark)>/g, '')
+      .replace(/<\/?(?:u|sup|sub|mark)>/g, '')
   }
-  const marker = markers[action]
-  if (!marker) return text
-  const raw = text.trim()
+  const pair = markers[action]
+  if (!pair) return text
+  const [open, close] = pair
+  const raw = base.trim()
   if (!raw) return text
   // 已经套了同一种标记就脱掉，重复点不会越套越厚
-  if (raw.startsWith(marker) && raw.endsWith(marker) && raw.length > marker.length * 2) {
-    return raw.slice(marker.length, -marker.length)
-  }
-  return `${marker}${raw}${marker}`
+  const formatted =
+    raw.startsWith(open) && raw.endsWith(close) && raw.length > open.length + close.length
+      ? raw.slice(open.length, -close.length)
+      : `${open}${raw}${close}`
+  return alignCellText(formatted, align)
 }
 
 /**
@@ -2342,8 +2454,13 @@ function alignmentMarker(cell: string | undefined, align: TableAlign): string {
   return core
 }
 
-/** 菜单项：[文案, 操作, 当前目标是否允许] */
-type TableMenuItem = [label: string, action: TableAction, enabled: boolean]
+/** 菜单项：[文案, 操作, 当前目标是否允许, 快捷键动作] */
+type TableMenuItem = [
+  label: string,
+  action: TableAction,
+  enabled: boolean,
+  shortcut?: KeybindingAction
+]
 
 /**
  * 「更多」菜单的内容。
@@ -2353,13 +2470,13 @@ type TableMenuItem = [label: string, action: TableAction, enabled: boolean]
 function tableMenuGroups(row: number): TableMenuItem[][] {
   return [
     [
-      ['上方插入行', 'rowAbove', row >= 2],
-      ['下方插入行', 'rowBelow', true],
-      ['左侧插入列', 'colLeft', true],
-      ['右侧插入列', 'colRight', true]
+      ['上方插入行', 'rowAbove', row >= 2, 'table.row-above'],
+      ['下方插入行', 'rowBelow', true, 'table.row-below'],
+      ['左侧插入列', 'colLeft', true, 'table.col-left'],
+      ['右侧插入列', 'colRight', true, 'table.col-right']
     ],
     [
-      ['复制表格', 'copyTable', true],
+      ['复制表格', 'copyTable', true, 'table.copy'],
       ['清空整表内容', 'clearTable', true]
     ],
     // 需要手写 Markdown 细节时的出口：退回源码视图
@@ -2480,7 +2597,15 @@ function openCellEditor(
   input.type = 'text'
   input.className = 'cm-lp-table-cell-input'
   input.spellcheck = false
-  input.value = cellSourceText(view, tableFrom, row, col)
+  // 对齐包装是给渲染用的，编辑框里只显示正文；提交时按 dataset 套回去
+  const source = cellSourceText(view, tableFrom, row, col)
+  const split = splitCellAlign(source)
+  input.value = split.text
+  input.dataset.align = split.align
+  // 输入框盖住原单元格时继承它的实际对齐：列对齐 / 单元格级对齐都不会在选中后变成左对齐
+  const alignSource = cell.querySelector<HTMLElement>('[style*="text-align"]') ?? cell
+  const cellAlign = window.getComputedStyle(alignSource).textAlign
+  input.style.textAlign = cellAlign === 'start' ? 'left' : cellAlign === 'end' ? 'right' : cellAlign
   input.dataset.row = String(row)
   input.dataset.col = String(col)
 
@@ -2546,7 +2671,10 @@ function commitCellEdit(
 
   const row = Number(input.dataset.row)
   const col = Number(input.dataset.col)
-  const value = normalizeCellText(input.value)
+  const value = alignCellText(
+    normalizeCellText(input.value),
+    (input.dataset.align as CellAlign | undefined) ?? 'none'
+  )
   const before = cellSourceText(view, tableFrom, row, col)
   closeCellEditor()
 
@@ -2576,6 +2704,67 @@ function focusCell(view: EditorView, tableFrom: number, row: number, col: number
   setTimeout(open, 30)
 }
 
+/** 表格选中后才响应的快捷键；复用编辑器动作里的加粗 / 斜体 / 删除线 */
+const TABLE_SHORTCUT_ACTIONS: KeybindingAction[] = [
+  'table.copy',
+  'table.copy-selection',
+  'table.paste',
+  'table.cut',
+  'table.clear',
+  'table.delete-cells',
+  'table.align-left',
+  'table.align-center',
+  'table.align-right',
+  'table.align-none',
+  'table.row-above',
+  'table.row-below',
+  'table.col-left',
+  'table.col-right',
+  'editor.bold',
+  'editor.italic',
+  'editor.strike',
+  'editor.highlight',
+  'editor.underline',
+  'editor.superscript',
+  'editor.subscript',
+  'editor.code',
+  'editor.clear-format'
+]
+type TableCommand = (action: KeybindingAction, e: KeyboardEvent) => boolean
+let tableCommandProvider: TableCommand | null = null
+let tableCommandOwner: object | null = null
+function setTableCommandProvider(owner: object, command: TableCommand): void {
+  tableCommandOwner = owner
+  tableCommandProvider = command
+}
+function clearTableCommandProvider(owner: object): void {
+  if (tableCommandOwner !== owner) return
+  tableCommandOwner = null
+  tableCommandProvider = null
+}
+for (const action of TABLE_SHORTCUT_ACTIONS) {
+  registerCommand(action, (e) => tableCommandProvider?.(action, e) ?? false)
+}
+
+/** 菜单项右侧显示的快捷键；用户改过键位后跟着设置走 */
+function keyHint(action: KeybindingAction): string {
+  return (keymap.bindings[action] ?? []).join('+')
+}
+
+/** 给菜单按钮追加快捷键提示，键位被清空时什么都不加 */
+function withKeyHint(button: HTMLElement, label: string, action?: KeybindingAction): void {
+  button.textContent = ''
+  const text = document.createElement('span')
+  text.textContent = label
+  button.append(text)
+  const hint = action ? keyHint(action) : ''
+  if (!hint) return
+  const key = document.createElement('span')
+  key.className = 'key-hint'
+  key.textContent = hint
+  button.append(key)
+}
+
 /**
  * 当前选中（点击过）的表格工具栏。
  * 表格 widget 会因每次文档事务重建，选中态必须放在模块级，才能跨重建保留。
@@ -2585,8 +2774,29 @@ let activeTableTarget: { row: number; col: number } | null = null
 /** 多单元格选区同样跨 widget 重建保留，右键菜单与工具栏都按它工作 */
 let activeTableSelection: TableCellSelection | null = null
 let closeActiveTableToolbar: (() => void) | null = null
-/** 右键菜单挂在 body 上，模块级引用用于在点击别处 / 滚动时收起 */
-let closeTableContextMenu: (() => void) | null = null
+/**
+ * 右键菜单全编辑器共用一份，不绑在任何 widget 实例上。
+ * 表格 widget 会因为选区 / 文档事务频繁重建；以前每个 widget 自己建菜单，
+ * 新实例 toDOM 时会删掉旧菜单，刚好在右键后重建就表现为「右键没反应」，
+ * 多张表并存时 close 引用还会指向别的表格，点外面关不掉。
+ */
+let tableContextMenu: HTMLElement | null = null
+/** mousedown 已经就地开过菜单时，紧随其后的 contextmenu 不能再开一次：
+ *  openCtx 会让表格上移/下移，同一屏幕坐标会落到另一格，出现「右键甲格却改了表头」 */
+let tableCtxOpenedAt = 0
+function ensureTableContextMenu(): HTMLElement {
+  if (tableContextMenu?.isConnected) return tableContextMenu
+  document.querySelectorAll('.cm-lp-ctx').forEach((el) => el.remove())
+  const ctx = document.createElement('div')
+  ctx.className = 'cm-lp-ctx'
+  ctx.hidden = true
+  document.body.append(ctx)
+  tableContextMenu = ctx
+  return ctx
+}
+function closeTableContextMenu(): void {
+  if (tableContextMenu) tableContextMenu.hidden = true
+}
 
 /** 点击表格外后收起工具栏 */
 function dismissActiveTableToolbar(): void {
@@ -2610,7 +2820,7 @@ function installTableToolbarDismiss(): void {
       const target = e.target
       if (!(target instanceof HTMLElement)) return
       // 右键菜单自己的按钮由 makeButton 遮挡事件，点它不是「点到别处」
-      if (!target.closest('.cm-lp-ctx')) closeTableContextMenu?.()
+      if (!target.closest('.cm-lp-ctx')) closeTableContextMenu()
       // 工具条和表格本体内部的点击都不算失焦；点别的表格时先关掉旧工具条，
       // 随后新表格自己的 mousedown 会把自己设为选中态。
       if (target.closest('.cm-lp-table.is-active')) return
@@ -2619,10 +2829,10 @@ function installTableToolbarDismiss(): void {
     true
   )
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeTableContextMenu?.()
+    if (e.key === 'Escape') closeTableContextMenu()
   })
-  window.addEventListener('scroll', () => closeTableContextMenu?.(), true)
-  window.addEventListener('resize', () => closeTableContextMenu?.())
+  window.addEventListener('scroll', () => closeTableContextMenu(), true)
+  window.addEventListener('resize', () => closeTableContextMenu())
 }
 
 /**
@@ -2635,9 +2845,6 @@ function installTableToolbarDismiss(): void {
  * 拖拽重排行列仍不做（需要一套拖拽命中模型，菜单里的移动已经覆盖需求）。
  */
 class TableWidget extends WidgetType {
-  /** 右键菜单挂在 body 上，组件退出时必须一起清掉，避免残留浮层 */
-  private contextMenu: HTMLElement | null = null
-
   constructor(
     readonly html: string,
     readonly from: number,
@@ -2653,11 +2860,7 @@ class TableWidget extends WidgetType {
   }
 
   destroy(): void {
-    if (this.contextMenu) {
-      this.contextMenu.remove()
-      this.contextMenu = null
-      closeTableContextMenu = null
-    }
+    clearTableCommandProvider(this)
   }
 
   /**
@@ -2677,8 +2880,7 @@ class TableWidget extends WidgetType {
 
     // 「复制表格」只写剪贴板，不动文档，也不该让工具栏失焦
     if (action === 'copyTable') {
-      void writeTableClipboard(this.rows.join('\n'))
-      view.focus()
+      void this.copyTable(view)
       return
     }
 
@@ -2814,13 +3016,43 @@ class TableWidget extends WidgetType {
     if (keepCellFocus) focusCell(view, this.from, nextTarget.row, nextTarget.col)
   }
 
+  /**
+   * 复制整张表格：从文档实时读源码，避免 widget 重建后 this.rows 还是旧快照。
+   * 正在编辑某一格时把输入框里的新内容并进副本，但不动文档、不关编辑框。
+   */
+  private async copyTable(view: EditorView): Promise<boolean> {
+    const rows = tableRowsAt(view, this.from)
+    const input = cellEditor?.input
+    if (input?.isConnected) {
+      const row = Number(input.dataset.row)
+      const col = Number(input.dataset.col)
+      const line = rows[row]
+      const range = line ? cellRange(line, 0, col) : null
+      if (line && range) {
+        const value = alignCellText(
+          normalizeCellText(input.value),
+          (input.dataset.align as CellAlign | undefined) ?? 'none'
+        )
+        rows[row] = line.slice(0, range.from) + value + line.slice(range.to)
+      }
+    }
+    return writeTableClipboard(rows.join('\n'))
+  }
+
   /** 把正在编辑的单元格内容并进矩阵（结构操作前调用，避免丢掉用户刚输入的文字） */
   private flushCellEditor(grid: string[][]): void {
     if (!cellEditor) return
     const row = Number(cellEditor.input.dataset.row)
     const col = Number(cellEditor.input.dataset.col)
     const cells = grid[row]
-    if (cells && col < cells.length) cells[col] = normalizeCellText(cellEditor.input.value)
+    if (cells && col < cells.length) {
+      // 编辑框里只放正文，对齐方式存在 dataset 上；写回时必须套回去，
+      // 否则给正在编辑的格子套格式会顺手丢掉原来的单元格对齐
+      cells[col] = alignCellText(
+        normalizeCellText(cellEditor.input.value),
+        (cellEditor.input.dataset.align as CellAlign | undefined) ?? 'none'
+      )
+    }
     closeCellEditor()
   }
 
@@ -2873,11 +3105,12 @@ class TableWidget extends WidgetType {
       for (let col = range.colFrom; col <= range.colTo; col++) {
         // 正在编辑的格子以输入框为准，避免复制到的还是上一次提交前的内容
         const input = cellEditor?.input
-        cells.push(
+        const source =
           input && Number(input.dataset.row) === row && Number(input.dataset.col) === col
             ? normalizeCellText(input.value)
             : cellSourceText(view, this.from, row, col)
-        )
+        // 复制纯正文：对齐包装是显示样式，贴到表格软件里不该看到 HTML
+        cells.push(splitCellAlign(source).text)
       }
       lines.push(cells.join('\t'))
     }
@@ -3036,6 +3269,9 @@ class TableWidget extends WidgetType {
       return button
     }
 
+    /** 快捷键处理器在选区 / 菜单定义之后赋值，这里先留个位置 */
+    let runShortcut: TableCommand | null = null
+
     /**
      * 工具栏的选中态。widget 会因文档事务重建，所以状态登记在模块级，
      * 新 DOM 挂上时按表格起点恢复；点别处则由全局监听收起。
@@ -3050,6 +3286,7 @@ class TableWidget extends WidgetType {
         activeTableFrom = null
         activeTableTarget = null
         activeTableSelection = null
+        clearTableCommandProvider(this)
       }
     }
     const showToolbar = (): void => {
@@ -3062,6 +3299,7 @@ class TableWidget extends WidgetType {
       closeActiveTableToolbar = hideToolbar
       wrap.classList.add('is-active')
       toolbar.setAttribute('aria-hidden', 'false')
+      if (runShortcut) setTableCommandProvider(this, runShortcut)
       if (!wasActive && view.dom.isConnected) view.requestMeasure()
     }
 
@@ -3190,10 +3428,22 @@ class TableWidget extends WidgetType {
           sep.className = 'cm-lp-table-menu-sep'
           menu.append(sep)
         }
-        for (const [label, action, enabled] of items) {
+        for (const [label, action, enabled, shortcut] of items) {
           const item = makeButton('', label, label)
+          withKeyHint(item, label, shortcut)
           item.disabled = !enabled
           item.addEventListener('click', () => {
+            if (action === 'copyTable') {
+              // 复制不动文档，菜单先留着显示结果，用户能确认到底写没写进剪贴板
+              void this.copyTable(view).then((ok) => {
+                item.textContent = ok ? '已复制' : '复制失败'
+                window.setTimeout(() => {
+                  closeMenu()
+                  item.textContent = label
+                }, ok ? 450 : 1200)
+              })
+              return
+            }
             // 先收起菜单：改完文档组件会重建，菜单留着也没意义
             closeMenu()
             this.applyAction(view, action, targetRow, targetCol)
@@ -3214,20 +3464,9 @@ class TableWidget extends WidgetType {
      * 右键菜单：挂在 body 上用 fixed 定位，避免被编辑器的滚动区裁切。
      * 单格显示行列 / 对齐 / 清空；多格显示批量清空、删除、剪贴板与文本格式。
      */
-    // 表格重建时可能短暂存在两个 widget；右键菜单只保留最新一个，否则旧浮层会
-    // 留在 body 里拦截点击（尤其测试脚本按文本找按钮时命中已隐藏的旧菜单）。
-    document.querySelectorAll('.cm-lp-ctx').forEach((el) => el.remove())
-    const ctx = document.createElement('div')
-    ctx.className = 'cm-lp-ctx'
-    ctx.hidden = true
-    document.body.append(ctx)
-    this.contextMenu = ctx
-
-    const closeCtx = (): void => {
-      ctx.hidden = true
-      if (closeTableContextMenu === closeCtx) closeTableContextMenu = null
-    }
-    closeTableContextMenu = closeCtx
+    // 菜单是全局单例：widget 重建不会把刚打开的菜单连根拔掉，
+    // 多张表也不会出现「关的是另一张表的菜单」。
+    const ctx = ensureTableContextMenu()
 
     const ctxSep = (): HTMLDivElement => {
       const sep = document.createElement('div')
@@ -3237,13 +3476,15 @@ class TableWidget extends WidgetType {
     const ctxButton = (
       label: string,
       run: () => void,
-      danger = false
+      danger = false,
+      shortcut?: KeybindingAction
     ): HTMLButtonElement => {
       const button = makeButton(`cm-lp-ctx-item${danger ? ' danger' : ''}`, label, label)
+      withKeyHint(button, label, shortcut)
       // 菜单项本身文字已经说明功能，不再叠一层 tooltip
       button.removeAttribute('data-tip')
       button.addEventListener('click', () => {
-        closeCtx()
+        closeTableContextMenu()
         run()
       })
       return button
@@ -3253,6 +3494,60 @@ class TableWidget extends WidgetType {
       head.className = 'cm-lp-ctx-head'
       head.textContent = text
       return head
+    }
+    /**
+     * 右键菜单的二级入口：悬停或点击展开，键盘 Tab 进入也会展开。
+     * 子菜单仍挂在同一个全局菜单节点里，关闭逻辑不用额外维护。
+     */
+    const ctxSubmenu = (
+      label: string,
+      items: [label: string, run: () => void, shortcut?: KeybindingAction][]
+    ): HTMLDivElement => {
+      const row = document.createElement('div')
+      row.className = 'cm-lp-ctx-sub'
+      const trigger = makeButton('cm-lp-ctx-item cm-lp-ctx-sub-trigger', label, label)
+      trigger.removeAttribute('data-tip')
+      trigger.setAttribute('aria-haspopup', 'menu')
+      trigger.setAttribute('aria-expanded', 'false')
+
+      const panel = document.createElement('div')
+      panel.className = 'cm-lp-ctx-submenu'
+      panel.setAttribute('role', 'menu')
+      for (const [itemLabel, run, shortcut] of items) {
+        panel.append(ctxButton(itemLabel, run, false, shortcut))
+      }
+
+      const place = (): void => {
+        panel.classList.remove('to-left')
+        const rect = panel.getBoundingClientRect()
+        if (rect.right > window.innerWidth - 8) {
+          panel.classList.add('to-left')
+          const flipped = panel.getBoundingClientRect()
+          if (flipped.left < 8) panel.classList.remove('to-left')
+        }
+      }
+      const open = (): void => {
+        row.classList.add('is-open')
+        trigger.setAttribute('aria-expanded', 'true')
+        place()
+      }
+      const close = (): void => {
+        row.classList.remove('is-open')
+        trigger.setAttribute('aria-expanded', 'false')
+      }
+      row.addEventListener('mouseenter', open)
+      row.addEventListener('mouseleave', close)
+      row.addEventListener('focusin', open)
+      row.addEventListener('focusout', (e) => {
+        if (!row.contains(e.relatedTarget as Node | null)) close()
+      })
+      trigger.addEventListener('click', (e) => {
+        e.stopPropagation()
+        if (row.classList.contains('is-open')) close()
+        else open()
+      })
+      row.append(trigger, panel)
+      return row
     }
     // widget 可能在拖拽途中因 requestMeasure 重建，右键时以模块级选区为准，
     // 否则事件落在的实例可能还拿着重建前的局部状态。
@@ -3270,55 +3565,169 @@ class TableWidget extends WidgetType {
       )
     }
 
+    runShortcut = (action, e): boolean => {
+      if (activeTableFrom !== this.from) return false
+      const range = currentSelection()
+      if (!range) return false
+      const target = e.target as HTMLElement | null
+      const inCellInput = !!target?.closest('.cm-lp-table-cell-input')
+      // 右键菜单打开时，菜单里列出的每个快捷键都必须执行对应功能。此时焦点还
+      // 停在单元格输入框上，若照旧「让给输入框原生行为」，菜单标注的
+      // Ctrl+C / Ctrl+V / Ctrl+X / Delete / Ctrl+Shift+Delete 就全都没反应。
+      // 只有菜单没开、用户确实在格子里打字时，这几个键才留给输入框原生行为。
+      const menuOpen = !!tableContextMenu && !tableContextMenu.hidden
+      if (
+        inCellInput &&
+        !menuOpen &&
+        (action === 'table.copy-selection' ||
+          action === 'table.paste' ||
+          action === 'table.cut' ||
+          action === 'table.clear' ||
+          action === 'table.delete-cells')
+      ) return false
+
+      closeTableContextMenu()
+      const targetCellCoord = range.focus
+      switch (action) {
+        case 'table.copy':
+          void this.copyTable(view)
+          return true
+        case 'table.copy-selection':
+          this.copySelection(view, range)
+          return true
+        case 'table.paste':
+          void this.pasteSelection(view, range)
+          return true
+        case 'table.cut':
+          this.copySelection(view, range)
+          this.applyCellAction(view, 'clearCells', range)
+          return true
+        case 'table.clear':
+          this.applyCellAction(view, 'clearCells', range)
+          return true
+        case 'table.delete-cells':
+          this.applyCellAction(view, 'deleteCells', range)
+          return true
+        case 'table.align-left':
+          this.applyCellAction(view, 'cellAlignLeft', range)
+          return true
+        case 'table.align-center':
+          this.applyCellAction(view, 'cellAlignCenter', range)
+          return true
+        case 'table.align-right':
+          this.applyCellAction(view, 'cellAlignRight', range)
+          return true
+        case 'table.align-none':
+          this.applyCellAction(view, 'cellAlignNone', range)
+          return true
+        case 'table.row-above':
+          this.applyAction(view, 'rowAbove', targetCellCoord.row, targetCellCoord.col)
+          return true
+        case 'table.row-below':
+          this.applyAction(view, 'rowBelow', targetCellCoord.row, targetCellCoord.col)
+          return true
+        case 'table.col-left':
+          this.applyAction(view, 'colLeft', targetCellCoord.row, targetCellCoord.col)
+          return true
+        case 'table.col-right':
+          this.applyAction(view, 'colRight', targetCellCoord.row, targetCellCoord.col)
+          return true
+        case 'editor.bold':
+        case 'editor.italic':
+        case 'editor.strike':
+        case 'editor.highlight':
+        case 'editor.underline':
+        case 'editor.superscript':
+        case 'editor.subscript':
+        case 'editor.code':
+        case 'editor.clear-format': {
+          const format: TableCellAction =
+            action === 'editor.bold' ? 'formatBold'
+            : action === 'editor.italic' ? 'formatItalic'
+            : action === 'editor.strike' ? 'formatStrike'
+            : action === 'editor.highlight' ? 'formatHighlight'
+            : action === 'editor.underline' ? 'formatUnderline'
+            : action === 'editor.superscript' ? 'formatSuperscript'
+            : action === 'editor.subscript' ? 'formatSubscript'
+            : action === 'editor.code' ? 'formatCode'
+            : 'formatClear'
+          this.applyCellAction(view, format, range)
+          return true
+        }
+        default:
+          return false
+      }
+    }
+    if (activeTableFrom === this.from) setTableCommandProvider(this, runShortcut)
+
     const openCtx = (e: MouseEvent, coord: TableCellCoord): void => {
       closeMenu()
       if (!inSelection(coord)) selectCells(coord, coord)
       const range = currentSelection() ?? normalizeCellSelection(coord, coord, rowCount, colCount)
       const isMulti = range.rowFrom !== range.rowTo || range.colFrom !== range.colTo
       ctx.textContent = ''
+      // 右键菜单里的对齐只作用于选中的单元格；顶部工具条的「本列对齐」才改分隔行
+      const appendCellAlign = (): void => {
+        ctx.append(ctxHead('对齐 · 仅选中单元格'))
+        ctx.append(ctxButton('左对齐', () => this.applyCellAction(view, 'cellAlignLeft', range), false, 'table.align-left'))
+        ctx.append(ctxButton('居中对齐', () => this.applyCellAction(view, 'cellAlignCenter', range), false, 'table.align-center'))
+        ctx.append(ctxButton('右对齐', () => this.applyCellAction(view, 'cellAlignRight', range), false, 'table.align-right'))
+        ctx.append(ctxButton('清除对齐', () => this.applyCellAction(view, 'cellAlignNone', range), false, 'table.align-none'))
+      }
+      const appendTextStyle = (): void => {
+        ctx.append(
+          ctxSubmenu('文本样式', [
+            ['加粗', () => this.applyCellAction(view, 'formatBold', range), 'editor.bold'],
+            ['倾斜', () => this.applyCellAction(view, 'formatItalic', range), 'editor.italic'],
+            ['删除线', () => this.applyCellAction(view, 'formatStrike', range), 'editor.strike'],
+            ['高亮', () => this.applyCellAction(view, 'formatHighlight', range), 'editor.highlight'],
+            ['下划线', () => this.applyCellAction(view, 'formatUnderline', range), 'editor.underline'],
+            ['上标', () => this.applyCellAction(view, 'formatSuperscript', range), 'editor.superscript'],
+            ['下标', () => this.applyCellAction(view, 'formatSubscript', range), 'editor.subscript'],
+            ['行内代码', () => this.applyCellAction(view, 'formatCode', range), 'editor.code'],
+            ['清除格式', () => this.applyCellAction(view, 'formatClear', range), 'editor.clear-format']
+          ])
+        )
+      }
 
       if (isMulti) {
         const count = this.cellsIn(range).length
         ctx.append(ctxHead(`已选 ${count} 个单元格`))
-        ctx.append(ctxButton('清空选中单元格', () => this.applyCellAction(view, 'clearCells', range)))
-        ctx.append(ctxButton('删除选中单元格', () => this.applyCellAction(view, 'deleteCells', range), true))
+        ctx.append(ctxButton('清空选中单元格', () => this.applyCellAction(view, 'clearCells', range), false, 'table.clear'))
+        ctx.append(ctxButton('删除选中单元格', () => this.applyCellAction(view, 'deleteCells', range), true, 'table.delete-cells'))
         ctx.append(ctxSep())
-        ctx.append(ctxButton('复制', () => this.copySelection(view, range)))
-        ctx.append(ctxButton('粘贴', () => { void this.pasteSelection(view, range) }))
+        ctx.append(ctxButton('复制', () => this.copySelection(view, range), false, 'table.copy-selection'))
+        ctx.append(ctxButton('粘贴', () => { void this.pasteSelection(view, range) }, false, 'table.paste'))
         ctx.append(ctxButton('剪切', () => {
           this.copySelection(view, range)
           this.applyCellAction(view, 'clearCells', range)
-        }))
+        }, false, 'table.cut'))
         ctx.append(ctxSep())
-        ctx.append(ctxHead('文本格式'))
-        ctx.append(ctxButton('加粗', () => this.applyCellAction(view, 'formatBold', range)))
-        ctx.append(ctxButton('倾斜', () => this.applyCellAction(view, 'formatItalic', range)))
-        ctx.append(ctxButton('删除线', () => this.applyCellAction(view, 'formatStrike', range)))
-        ctx.append(ctxButton('高亮', () => this.applyCellAction(view, 'formatHighlight', range)))
-        ctx.append(ctxButton('清除格式', () => this.applyCellAction(view, 'formatClear', range)))
+        appendTextStyle()
+        ctx.append(ctxSep())
+        appendCellAlign()
       } else {
         const target = { row: range.focus.row, col: range.focus.col }
         ctx.append(ctxHead(`单元格 · ${targetLabel()}`))
         ctx.append(ctxHead('行 / 列'))
-        const insertAbove = ctxButton('上方插入行', () => this.applyAction(view, 'rowAbove', target.row, target.col))
+        const insertAbove = ctxButton('上方插入行', () => this.applyAction(view, 'rowAbove', target.row, target.col), false, 'table.row-above')
         insertAbove.disabled = target.row < 2
         ctx.append(insertAbove)
-        ctx.append(ctxButton('下方插入行', () => this.applyAction(view, 'rowBelow', target.row, target.col)))
-        ctx.append(ctxButton('左侧插入列', () => this.applyAction(view, 'colLeft', target.row, target.col)))
-        ctx.append(ctxButton('右侧插入列', () => this.applyAction(view, 'colRight', target.row, target.col)))
+        ctx.append(ctxButton('下方插入行', () => this.applyAction(view, 'rowBelow', target.row, target.col), false, 'table.row-below'))
+        ctx.append(ctxButton('左侧插入列', () => this.applyAction(view, 'colLeft', target.row, target.col), false, 'table.col-left'))
+        ctx.append(ctxButton('右侧插入列', () => this.applyAction(view, 'colRight', target.row, target.col), false, 'table.col-right'))
         ctx.append(ctxSep())
-        ctx.append(ctxHead('对齐'))
-        ctx.append(ctxButton('左对齐', () => this.applyAction(view, 'alignLeft', target.row, target.col)))
-        ctx.append(ctxButton('居中对齐', () => this.applyAction(view, 'alignCenter', target.row, target.col)))
-        ctx.append(ctxButton('右对齐', () => this.applyAction(view, 'alignRight', target.row, target.col)))
-        ctx.append(ctxButton('清除对齐', () => this.applyAction(view, 'alignNone', target.row, target.col)))
+        appendTextStyle()
         ctx.append(ctxSep())
-        ctx.append(ctxButton('清空当前单元格', () => this.applyCellAction(view, 'clearCells', range)))
-        ctx.append(ctxButton('复制', () => this.copySelection(view, range)))
-        ctx.append(ctxButton('粘贴', () => { void this.pasteSelection(view, range) }))
+        appendCellAlign()
+        ctx.append(ctxSep())
+        ctx.append(ctxButton('清空当前单元格', () => this.applyCellAction(view, 'clearCells', range), false, 'table.clear'))
+        ctx.append(ctxButton('复制', () => this.copySelection(view, range), false, 'table.copy-selection'))
+        ctx.append(ctxButton('粘贴', () => { void this.pasteSelection(view, range) }, false, 'table.paste'))
       }
 
       ctx.hidden = false
+      tableCtxOpenedAt = Date.now()
       const rect = ctx.getBoundingClientRect()
       const pad = 8
       const left = Math.max(pad, Math.min(e.clientX, window.innerWidth - rect.width - pad))
@@ -3328,6 +3737,12 @@ class TableWidget extends WidgetType {
     }
 
     wrap.addEventListener('contextmenu', (e) => {
+      // mousedown 已经处理过这一次右键：别再按变化后的坐标开一遍
+      if (Date.now() - tableCtxOpenedAt < 500) {
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
       const target = e.target as HTMLElement | null
       if (
         target?.closest(
@@ -3364,11 +3779,21 @@ class TableWidget extends WidgetType {
     })
 
     wrap.addEventListener('mousedown', (e) => {
-      // 右键交给 contextmenu 处理；这里若也按左键逻辑走，会先把多选收成单格。
-      // 但仍要挡住默认行为，避免 CM 把选区塞进表格源码导致整块退回源码。
+      // 右键必须在这里就地开菜单：不 preventDefault 的话 CM6 会把选区塞进表格源码，
+      // 整块立刻退回源码、contextmenu 落在编辑器上弹系统菜单（表现为「右键没效果」）。
+      // contextmenu 监听仍保留作为兜底，两条路走同一个 openCtx，重复调用没有副作用。
       if (e.button !== 0) {
         e.preventDefault()
         e.stopPropagation()
+        const rightTarget = e.target as HTMLElement | null
+        if (
+          rightTarget?.closest(
+            '.cm-lp-table-toolbar, .cm-lp-table-more, .cm-lp-table-add, .cm-lp-table-menu'
+          )
+        ) return
+        const rightCell = rightTarget?.closest<HTMLElement>('td, th')
+        const rightCoord = rightCell ? coordOf(rightCell) : null
+        if (rightCoord) openCtx(e, rightCoord)
         return
       }
       const target = e.target as HTMLElement | null

@@ -157,7 +157,7 @@ const editorTheme = EditorView.theme({
   '.cm-activeLine': { background: 'transparent' },
   '&.cm-focused': { outline: 'none' },
   '.cm-cursor': { borderLeftColor: 'var(--ink)', borderLeftWidth: '1.5px' },
-  '.cm-selectionBackground, & ::selection': { background: '#e3e7ec !important' },
+  '.cm-selectionBackground, & ::selection': { background: 'var(--selection) !important' },
 
   // 查找面板不显示 CM 自带的那套（它是另一套排版）：真正的查找条是模板里的 .findbar。
   // 但 CM 的匹配高亮要求「面板处于打开状态」，所以 openSearchPanel 仍然照常调用，
@@ -1156,7 +1156,16 @@ function applyWrap(before: string, after: string): boolean {
 useKeyCommand('editor.bold', () => applyWrap('**', '**'))
 useKeyCommand('editor.italic', () => applyWrap('*', '*'))
 useKeyCommand('editor.strike', () => applyWrap('~~', '~~'))
+useKeyCommand('editor.highlight', () => applyWrap('==', '=='))
+useKeyCommand('editor.clear-format', () => {
+  if (!view) return false
+  clearInline(view)
+  return true
+})
 useKeyCommand('editor.code', () => applyWrap('`', '`'))
+useKeyCommand('editor.underline', () => applyWrap('<u>', '</u>'))
+useKeyCommand('editor.superscript', () => applyWrap('<sup>', '</sup>'))
+useKeyCommand('editor.subscript', () => applyWrap('<sub>', '</sub>'))
 useKeyCommand('editor.link', () => applyWrap('[', '](https://)'))
 
 useKeyCommand('editor.find', () => {
@@ -1855,6 +1864,18 @@ defineExpose({ focusLine, buildExportHtml, openFind })
   border-radius: 3px;
   padding: 0 2px;
   color: var(--ink);
+}
+.md-preview :deep(u),
+.md-preview :deep(ins) {
+  text-decoration: underline;
+}
+.md-preview :deep(sup) {
+  font-size: 0.75em;
+  vertical-align: super;
+}
+.md-preview :deep(sub) {
+  font-size: 0.75em;
+  vertical-align: sub;
 }
 
 .md-preview :deep(.wl) {
