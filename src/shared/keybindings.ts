@@ -100,6 +100,26 @@ const ACTIONS = {
     desc: '打开工作区切换面板',
     defaults: ['Ctrl', 'Shift', 'O']
   },
+  'app.zoom-in': {
+    scope: 'global',
+    group: 'general',
+    name: '放大页面',
+    desc: 'Ctrl 与加号同效，按一次放大一档',
+    defaults: ['Ctrl', '=']
+  },
+  'app.zoom-out': {
+    scope: 'global',
+    group: 'general',
+    name: '缩小页面',
+    defaults: ['Ctrl', '-']
+  },
+  'app.zoom-reset': {
+    scope: 'global',
+    group: 'general',
+    name: '恢复默认缩放',
+    desc: '回到 100%',
+    defaults: ['Ctrl', '0']
+  },
 
   /* ---------------- 导航 ---------------- */
   'nav.dashboard': {
@@ -385,9 +405,30 @@ export function keyNameFromEventKey(raw: string): string {
 
 /** 统一成 'Ctrl+Shift+F' 这种规范串，用于比较 */
 export function canonicalKeys(keys: readonly string[]): string {
-  const mods = MODIFIER_ORDER.filter((m) => keys.includes(m))
-  const rest = keys.filter((k) => !isModifier(k))
+  const normalized = normalizeKeys(keys)
+  const mods = MODIFIER_ORDER.filter((m) => normalized.includes(m))
+  const rest = normalized.filter((k) => !isModifier(k))
   return [...mods, ...rest].join('+')
+}
+
+/**
+ * 把「同一个物理键的两种写法」归一。
+ *
+ * 只有 '=' 和 '+'：Ctrl+= 与 Ctrl+Shift+= 是用户心里同一个动作（放大页面），
+ * 前者打出 '='、后者打出 '+'，Shift 只是打加号的手段，不该算成两套键位。
+ * 归一后比较与录制都按 ['Ctrl','='] 处理，显示时再把 '=' 渲染成 '+'。
+ */
+export function normalizeKeys(keys: readonly string[]): string[] {
+  const real = keys.filter((k) => !isModifier(k))
+  if (real.length !== 1) return [...keys]
+  if (real[0] !== '=' && real[0] !== '+') return [...keys]
+  const mods = keys.filter((k) => isModifier(k) && k !== 'Shift')
+  return [...mods, '=']
+}
+
+/** 键帽上显示的名字：'=' 显示成 '+'，跟用户的叫法一致 */
+export function keyLabel(key: string): string {
+  return key === '=' ? '+' : key
 }
 
 /** 两个键序列是否等价（与按下顺序无关） */
@@ -399,7 +440,7 @@ export function sameCombo(a: readonly string[], b: readonly string[]): boolean {
 /** 快捷键显示成 'Ctrl + Shift + F' */
 export function formatKeys(keys: readonly string[]): string {
   if (!keys.length) return '—'
-  return keys.join(' + ')
+  return keys.map(keyLabel).join(' + ')
 }
 
 /**

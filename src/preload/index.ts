@@ -68,6 +68,16 @@ const api = {
     getState: (): Promise<{ maximized: boolean }> => ipcRenderer.invoke('window:getState'),
 
     /**
+     * 页面缩放。档位存在设置里（重启沿用），小窗与全屏倒计时不参与。
+     * step 传 +1 / -1 表示放大 / 缩小一档。
+     */
+    zoom: {
+      get: (): Promise<number> => ipcRenderer.invoke('window:getZoom'),
+      step: (delta: number): Promise<number> => ipcRenderer.invoke('window:stepZoom', delta),
+      reset: (): Promise<number> => ipcRenderer.invoke('window:resetZoom')
+    },
+
+    /**
      * 订阅最大化状态变化。返回取消订阅函数。
      * 状态来自系统原生 win.isMaximized()，由 maximize/unmaximize 事件推送。
      */

@@ -59,7 +59,9 @@ import {
   formatKeys,
   hasRealKey,
   isBindingChanged,
+  keyLabel,
   keyNameFromEventKey,
+  normalizeKeys,
   type KeybindingAction
 } from '../../../shared/keybindings'
 import {
@@ -90,6 +92,7 @@ const settings = ref<AppSettings>({
   windowOpacity: 85,
   windowLevel: 'alwaysOnTop',
   autoLaunch: false,
+  zoomLevel: 0,
   keybindings: { ...DEFAULT_KEYBINDINGS },
 })
 
@@ -274,28 +277,30 @@ async function onRecordKeydown(e: KeyboardEvent) {
   if (e.metaKey) keys.push('Cmd')
   const key = keyNameFromEventKey(e.key)
   if (key) keys.push(key)
-  kbDraft.value = keys
+  // '=' 与 '+' 归一（Shift 只是打加号的手段），存盘与显示都按 Ctrl+= 处理
+  const normalized = normalizeKeys(keys)
+  kbDraft.value = normalized
 
-  if (!hasRealKey(keys)) {
+  if (!hasRealKey(normalized)) {
     kbError.value = '还要再按一个字母、数字或功能键'
     return
   }
 
-  const conflict = findConflict(keymap.bindings, keys, KEYBINDING_META[action].scope, action)
+  const conflict = findConflict(keymap.bindings, normalized, KEYBINDING_META[action].scope, action)
   if (conflict) {
     kbError.value = `与「${KEYBINDING_META[conflict].name}」冲突，请换一个`
     return
   }
 
   try {
-    await setBinding(action, keys)
+    await setBinding(action, normalized)
   } catch (err) {
     console.warn('保存快捷键失败', err)
     kbError.value = '保存失败，请重试'
     return
   }
   cancelRecord()
-  showToast(`已保存：${formatKeys(keys)}`)
+  showToast(`已保存：${formatKeys(normalized)}`)
 }
 
 async function resetRow(action: KeybindingAction) {
@@ -486,12 +491,12 @@ async function rebuildIndex() {
             >
               <template v-if="kbRecording === row.action">
                 <span v-if="kbDraft.length" class="kb-draft">
-                  <i v-for="k in kbDraft" :key="k">{{ k }}</i>
+                  <i v-for="k in kbDraft" :key="k">{{ keyLabel(k) }}</i>
                 </span>
                 <span v-else class="kb-ask">请按下按键…</span>
               </template>
               <template v-else-if="row.keys.length">
-                <i v-for="k in row.keys" :key="k">{{ k }}</i>
+                <i v-for="k in row.keys" :key="k">{{ keyLabel(k) }}</i>
               </template>
               <template v-else>—</template>
             </button>

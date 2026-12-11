@@ -419,6 +419,22 @@ useKeyCommand('app.switch-workspace', () => {
   return true
 })
 
+/* 页面缩放：档位由主进程统一应用并落盘，小窗与全屏倒计时不受影响 */
+useKeyCommand('app.zoom-in', () => {
+  void window.orbit.window.zoom.step(1)
+  return true
+})
+
+useKeyCommand('app.zoom-out', () => {
+  void window.orbit.window.zoom.step(-1)
+  return true
+})
+
+useKeyCommand('app.zoom-reset', () => {
+  void window.orbit.window.zoom.reset()
+  return true
+})
+
 const NAV_SHORTCUTS: { action: KeybindingAction; view: string }[] = [
   { action: 'nav.dashboard', view: 'dashboard' },
   { action: 'nav.goals', view: 'goals' },

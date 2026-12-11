@@ -86,6 +86,8 @@ export interface AppSettings {
   windowLevel: 'alwaysOnTop' | 'normal'
   /** 开机自动启动 */
   autoLaunch: boolean
+  /** 页面缩放档位（Chromium zoomLevel，0 = 100%），重启后沿用 */
+  zoomLevel: number
   /** 自定义快捷键（应用级，跟这台电脑走） */
   keybindings: Keybindings
 }

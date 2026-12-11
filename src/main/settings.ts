@@ -44,6 +44,8 @@ function defaults(): AppSettings {
     windowOpacity: 85,
     windowLevel: 'alwaysOnTop',
     autoLaunch: false,
+    // 0 = 100%；Ctrl+= / Ctrl+- 调整后写回这里，下次启动沿用
+    zoomLevel: 0,
     keybindings: { ...DEFAULT_KEYBINDINGS },
   }
 }

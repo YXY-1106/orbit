@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen, shell, type Rectangle } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, screen, shell, type Rectangle } from 'electron'
 import {
   cancelPreparedNoteWindow,
   createDetachedNoteWindow,
@@ -20,6 +20,7 @@ import { registerGoalsIpc } from './goals'
 import { registerTasksIpc } from './tasks'
 import { registerPomodoroIpc } from './pomodoro'
 import { createTray } from './tray'
+import { currentZoom, initZoom, resetZoom, stepZoom } from './zoom'
 // 本模块顶层注册自定义协议的安全策略，必须在 app ready 之前被 import
 import { registerAssetProtocol } from './assets'
 
@@ -194,6 +195,9 @@ app.whenReady().then(() => {
   // 协议要等 app ready 之后才能挂处理器；声明式的 privileges 已在模块顶层完成
   registerAssetProtocol()
   registerIpc()
+  installApplicationMenu()
+  // 缩放要在建窗口之前挂好监听，新窗口首帧就带上用户上次的档位
+  initZoom()
   win = createWindow()
 
   // 根据设置决定是否创建托盘
@@ -206,6 +210,19 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) win = createWindow()
   })
 })
+
+/**
+ * 换掉 Electron 的默认菜单。
+ *
+ * 默认菜单的 View 里带着 Zoom In / Out / Reset 的加速键，主进程会先一步吃掉
+ * Ctrl+- 与 Ctrl+=，渲染层的快捷键派发根本收不到——这正是「能缩不能放」的根源：
+ * 放大绑的是 Ctrl+Plus，多数键盘要 Ctrl+Shift+= 才打得出来。
+ * 缩放现在由应用自己管（见 zoom.ts，键位可改、档位可存），
+ * 这里只留编辑类角色，保证输入框里的撤销 / 复制 / 粘贴在各平台都有系统级快捷键。
+ */
+function installApplicationMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'editMenu' }]))
+}
 
 /**
  * 建窗口并把关闭行为挂上去。
@@ -267,6 +284,13 @@ function registerIpc() {
   ipcMain.handle('window:getState', (e) => ({
     maximized: BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false
   }))
+
+  // 页面缩放：档位落在设置里，下次启动沿用（键位见 shared/keybindings）
+  ipcMain.handle('window:getZoom', () => currentZoom())
+  ipcMain.handle('window:stepZoom', (_e, delta: unknown) =>
+    stepZoom(typeof delta === 'number' ? delta : 1)
+  )
+  ipcMain.handle('window:resetZoom', () => resetZoom())
 
   // 标签页拖出 / 右键「在新窗口中打开」
   ipcMain.handle('window:openNote', (_e, rel: unknown, x: unknown, y: unknown) => {
