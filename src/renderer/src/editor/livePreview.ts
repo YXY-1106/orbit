@@ -259,10 +259,10 @@ const previewTheme = EditorView.theme({
     width: '22px',
     height: '24px'
   },
-  // 底部加行：放在表格下方留白里，和最后一行留出 10px 间隔。
+  // 底部加行：与右侧加列保持同样的 4px 距离（右侧留白 26px、按钮宽 22px）。
   // 之前 bottom 24px 会压在最后一行下边框上，看起来像和表格重叠。
   '.cm-lp-table-add-row': {
-    bottom: '8px',
+    bottom: '14px',
     left: '0',
     right: '26px',
     margin: '0 auto',
@@ -320,38 +320,6 @@ const previewTheme = EditorView.theme({
   '.cm-lp-table td.is-selected.is-target, .cm-lp-table th.is-selected.is-target': {
     boxShadow: 'inset 0 0 0 2px var(--ink-3)'
   },
-  // 右键菜单挂在 body 上（fixed 定位），避免被编辑器滚动区裁切
-  '.cm-lp-ctx': {
-    position: 'fixed',
-    zIndex: '60',
-    minWidth: '176px',
-    maxHeight: '70vh',
-    overflowY: 'auto',
-    padding: '5px',
-    border: '1px solid var(--line)',
-    borderRadius: '8px',
-    background: 'var(--paper)',
-    boxShadow: '0 8px 24px rgba(10, 15, 22, 0.14), 0 2px 6px rgba(10, 15, 22, 0.08)'
-  },
-  '.cm-lp-ctx-head': { padding: '4px 8px 5px', fontSize: '11px', color: 'var(--ink-4)' },
-  '.cm-lp-ctx-item': {
-    display: 'block',
-    width: '100%',
-    padding: '5px 8px',
-    border: '0',
-    borderRadius: '4px',
-    background: 'transparent',
-    color: 'var(--ink-2)',
-    fontSize: '12px',
-    fontFamily: 'var(--font-sans)',
-    textAlign: 'left',
-    cursor: 'pointer',
-    whiteSpace: 'nowrap'
-  },
-  '.cm-lp-ctx-item:hover:not(:disabled)': { background: 'var(--hover)', color: 'var(--ink)' },
-  '.cm-lp-ctx-item:disabled': { color: 'var(--ink-4)', cursor: 'default' },
-  '.cm-lp-ctx-item.danger': { color: 'var(--danger)' },
-  '.cm-lp-ctx-sep': { height: '1px', margin: '5px 4px', background: 'var(--line)' },
   '.cm-lp-table table': { borderCollapse: 'collapse', width: '100%', fontSize: 'var(--md-table-size)' },
   // 空白行没有文字撑高，只有 padding 时显得很扁；给单元格一个最小高度，
   // 新增行和已有行的观感才一致。
@@ -3246,6 +3214,9 @@ class TableWidget extends WidgetType {
      * 右键菜单：挂在 body 上用 fixed 定位，避免被编辑器的滚动区裁切。
      * 单格显示行列 / 对齐 / 清空；多格显示批量清空、删除、剪贴板与文本格式。
      */
+    // 表格重建时可能短暂存在两个 widget；右键菜单只保留最新一个，否则旧浮层会
+    // 留在 body 里拦截点击（尤其测试脚本按文本找按钮时命中已隐藏的旧菜单）。
+    document.querySelectorAll('.cm-lp-ctx').forEach((el) => el.remove())
     const ctx = document.createElement('div')
     ctx.className = 'cm-lp-ctx'
     ctx.hidden = true

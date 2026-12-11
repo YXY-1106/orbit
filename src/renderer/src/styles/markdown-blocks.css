@@ -408,3 +408,60 @@
 .task-list-item input {
   margin-right: 6px;
 }
+
+/* ---------- 表格右键菜单 ---------- */
+/* 必须写在全局样式里：菜单挂在 body 上，不进 CodeMirror 的编辑器根节点，
+   EditorView.theme 里的选择器对它不生效。 */
+.cm-lp-ctx {
+  position: fixed;
+  z-index: 60;
+  min-width: 176px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 8px 24px rgba(10, 15, 22, 0.14), 0 2px 6px rgba(10, 15, 22, 0.08);
+}
+
+.cm-lp-ctx-head {
+  padding: 4px 8px 5px;
+  font-size: 11px;
+  color: var(--ink-4);
+}
+
+.cm-lp-ctx-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-family: var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cm-lp-ctx-item:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.cm-lp-ctx-item:disabled {
+  color: var(--ink-4);
+  cursor: default;
+}
+
+.cm-lp-ctx-item.danger {
+  color: var(--danger);
+}
+
+.cm-lp-ctx-sep {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
