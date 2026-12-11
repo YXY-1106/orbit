@@ -80,6 +80,9 @@ const previewTheme = EditorView.theme({
     // 右侧与底部留出控件槽位，表格本体不会压到它们
     boxSizing: 'border-box'
   },
+  // 选中时把上内边距临时让给工具条，避免它盖住表格上方的正文；
+  // 用 padding 而不是 margin，CM6 才能把这块高度算进光标定位。
+  '.cm-lp-table.is-active': { paddingTop: '48px' },
   // 代码块 / HTML 块 / Mermaid 的 class 与分屏阅读共用（styles/markdown-blocks.css），
   // 那里写的是 margin。编辑器里必须换成 padding，否则块下方的光标整行错位。
   // 用更高特异性只覆盖编辑器内的实例，阅读模式不受影响。
@@ -129,8 +132,15 @@ const previewTheme = EditorView.theme({
     outline: 'none',
     zIndex: '2'
   },
-  // 选区底色压淡：透明字被选中时不能把下面的高亮整个盖住
-  '.md-code-edit::selection': { background: 'rgba(64, 120, 220, 0.22)' },
+  // 选区底色压淡：透明字被选中时不能把下面的高亮整个盖住。
+  // 两处覆盖缺一不可：
+  // 1. 编辑器主题 `& ::selection` 给的是不透明 #e3e7ec !important；
+  // 2. CM 默认主题还有 `.cm-content :focus::selection { background-color: highlight !important }`，
+  //    特异性比上面那条更高，聚焦代码块/公式源码时会盖出一块实心蓝。
+  '.md-code-edit::selection': { background: 'rgba(64, 120, 220, 0.22) !important' },
+  '& .cm-content .md-code-edit::selection, & .cm-content .md-code-edit:focus::selection': {
+    backgroundColor: 'rgba(64, 120, 220, 0.22) !important'
+  },
   // 编辑器里外层用 12px padding 顶替了阅读态的 margin，操作条要跟着下移；
   // z-index 压住编辑用的透明输入框，按钮才点得到
   '.cm-content > .md-code-wrap .md-code-head': { top: '18px', zIndex: '3' },
@@ -155,6 +165,64 @@ const previewTheme = EditorView.theme({
     cursor: 'text'
   },
   '.cm-lp-table-scroll': { overflowX: 'auto' },
+  // 点击表格后浮在表格上方的操作条。选中态会给表格加上 48px 上内边距，
+  // 工具条落在这段槽位里，既不盖正文，也不占CM的额外行高。
+  '.cm-lp-table-toolbar': {
+    position: 'absolute',
+    top: '8px',
+    left: '0',
+    zIndex: '5',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '2px',
+    padding: '4px 6px',
+    border: '1px solid var(--line)',
+    borderRadius: '10px',
+    background: 'var(--paper)',
+    boxShadow: '0 4px 14px rgba(10, 15, 22, 0.10), 0 1px 3px rgba(10, 15, 22, 0.05)',
+    whiteSpace: 'nowrap',
+    opacity: '0',
+    transform: 'translateY(3px)',
+    pointerEvents: 'none',
+    transition: 'opacity .14s, transform .14s'
+  },
+  '.cm-lp-table.is-active .cm-lp-table-toolbar': {
+    opacity: '1',
+    transform: 'translateY(0)',
+    pointerEvents: 'auto'
+  },
+  '.cm-lp-table-toolbar button': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: '25px',
+    minWidth: '25px',
+    padding: '0 5px',
+    border: '0',
+    borderRadius: '5px',
+    background: 'transparent',
+    color: 'var(--ink-2)',
+    fontFamily: 'var(--font-sans)',
+    fontSize: '12px',
+    lineHeight: '1',
+    cursor: 'pointer'
+  },
+  '.cm-lp-table-toolbar button:hover:not(:disabled)': {
+    background: 'var(--hover)',
+    color: 'var(--ink)'
+  },
+  '.cm-lp-table-toolbar button:disabled': { color: 'var(--ink-4)', cursor: 'default' },
+  '.cm-lp-table-toolbar .tb-sep': {
+    width: '1px',
+    height: '17px',
+    margin: '0 4px',
+    background: 'var(--line)'
+  },
+  '.cm-lp-table-toolbar .tb-icon': { fontFamily: 'var(--font-sans)', fontSize: '14px' },
+  '.cm-lp-table-toolbar .tb-danger:hover:not(:disabled)': {
+    background: '#fdecec',
+    color: '#c0392b'
+  },
   // 悬停控件：默认透明，鼠标进表格或菜单打开时才显现。
   //
   // 注意：这里只用 opacity 控制可见性，不能用 pointerEvents: none。
@@ -243,7 +311,14 @@ const previewTheme = EditorView.theme({
   // 菜单的目标单元格：菜单会盖住表格一部分，圈出来才知道改的是哪一格
   '.cm-lp-table .is-target': { boxShadow: 'inset 0 0 0 1.5px var(--ink-3)' },
   '.cm-lp-table table': { borderCollapse: 'collapse', width: '100%', fontSize: 'var(--md-table-size)' },
-  '.cm-lp-table th, .cm-lp-table td': { border: '1px solid var(--line)', padding: '6px 10px' },
+  // 空白行没有文字撑高，只有 padding 时显得很扁；给单元格一个最小高度，
+  // 新增行和已有行的观感才一致。
+  '.cm-lp-table th, .cm-lp-table td': {
+    border: '1px solid var(--line)',
+    padding: '9px 10px',
+    minHeight: '34px',
+    boxSizing: 'border-box'
+  },
   '.cm-lp-table th': { background: 'var(--hover)', fontWeight: '600' },
   // 单元格就地编辑：输入框盖在原内容上（不透明底色挡住渲染结果），表格结构和尺寸都不变
   '.cm-lp-table td.is-editing, .cm-lp-table th.is-editing': { position: 'relative' },
@@ -442,6 +517,17 @@ const previewTheme = EditorView.theme({
     whiteSpace: 'pre-wrap'
   },
   '.cm-lp-inline-html': { margin: '0 1px' },
+  // 行内 HTML 里的 Markdown（<span>**重点**</span>）走 renderInline 渲染成标签，
+  // 样式要和编辑器里普通的强调/代码一致，否则同一段文字两种粗细节奏
+  '.cm-lp-inline-html strong, .cm-lp-inline-html b': { fontWeight: '600' },
+  '.cm-lp-inline-html em, .cm-lp-inline-html i': { fontStyle: 'italic' },
+  '.cm-lp-inline-html code': {
+    fontFamily: 'var(--font-mono)',
+    background: 'var(--line-soft)',
+    padding: '1px 4px',
+    borderRadius: '3px',
+    fontSize: 'var(--md-code-size)'
+  },
   // 行内 <img> 不设宽度上限会按原始像素撑破编辑区；<a> 跟随正文链接的样式（MD-007）
   '.cm-lp-inline-html img': { maxWidth: '100%', borderRadius: '8px', verticalAlign: 'middle' },
   '.cm-lp-inline-html a': {
@@ -774,6 +860,119 @@ function rewriteInlineImgSrc(tag: string, baseDir: string): string {
     (_all: string, head: string, quote: string, src: string) =>
       `${head}${quote}${orbitUrl(src, baseDir)}${quote}`
   )
+}
+
+/**
+ * 行内 HTML 的标签白名单。只收「能待在一段文字里」的标签，
+ * `<div>` / `<table>` 这类跨行结构仍交给 HTMLBlock 整块渲染。
+ */
+const INLINE_HTML_TAGS = new Set([
+  'span', 'b', 'i', 'u', 's', 'strong', 'em', 'mark', 'code', 'small',
+  'sup', 'sub', 'kbd', 'font', 'del', 'ins', 'q', 'cite', 'abbr', 'a', 'img', 'br'
+])
+const VOID_INLINE_TAGS = new Set(['img', 'br'])
+
+interface InlineHtmlTag {
+  name: string
+  start: number
+  end: number
+  closing: boolean
+  selfClosing: boolean
+}
+
+/** 解析 pos 处的一个行内标签；属性里的 `>` 在引号内时不当成结束。 */
+function readInlineTag(src: string, pos: number): InlineHtmlTag | null {
+  if (src[pos] !== '<') return null
+  const closing = src[pos + 1] === '/'
+  const nameStart = pos + (closing ? 2 : 1)
+  const match = /^[A-Za-z][A-Za-z0-9-]*/.exec(src.slice(nameStart))
+  if (!match) return null
+  const name = match[0].toLowerCase()
+  if (!INLINE_HTML_TAGS.has(name)) return null
+  // `<spanx>` 不是 `<span>`；标签名后必须是空白、/ 或 >
+  const next = src[nameStart + name.length]
+  if (next && !/[\s/>]/.test(next)) return null
+
+  let quote = ''
+  let i = nameStart + name.length
+  for (; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '<') return null
+    if (ch === '>') break
+  }
+  if (i >= src.length) return null
+  return {
+    name,
+    start: pos,
+    end: i + 1,
+    closing,
+    selfClosing: src[i - 1] === '/'
+  }
+}
+
+/** 标记行内代码 `` `...` `` 的范围：代码里的 `<span>` 只是示例文本，不能当标签渲染。 */
+function inlineCodeMask(src: string): boolean[] {
+  const mask = new Array<boolean>(src.length).fill(false)
+  const re = /(`+)([\s\S]*?)\1/g
+  let match: RegExpExecArray | null
+  while ((match = re.exec(src)) !== null) {
+    for (let i = match.index; i < match.index + match[0].length; i++) mask[i] = true
+  }
+  return mask
+}
+
+/**
+ * 找一行里完整的行内 HTML 片段。
+ *
+ * 用栈而不是正则的原因：笔记里大量 `<span style="背景"><span style="颜色">**重点**</span></span>`
+ * 这种嵌套写法，老正则 `[^<>]*` 一遇到内层标签就失配，整行退化成源码原样显示。
+ * 这里找到最外层开闭标签配对的区间，内部内容（包括 Markdown 强调）交给 renderInline 渲染。
+ */
+function findInlineHtmlRanges(body: string): Array<{ from: number; to: number }> {
+  const found: Array<{ from: number; to: number }> = []
+  const stack: Array<{ name: string; from: number }> = []
+  const inCode = inlineCodeMask(body)
+  let i = 0
+  while (i < body.length) {
+    if (body[i] !== '<' || inCode[i]) {
+      i += 1
+      continue
+    }
+    const tag = readInlineTag(body, i)
+    if (!tag || inCode[tag.end - 1]) {
+      i += 1
+      continue
+    }
+    if (tag.selfClosing || VOID_INLINE_TAGS.has(tag.name)) {
+      if (!stack.length) found.push({ from: tag.start, to: tag.end })
+      i = tag.end
+      continue
+    }
+    if (!tag.closing) {
+      stack.push({ name: tag.name, from: tag.start })
+      i = tag.end
+      continue
+    }
+    // 关闭标签必须和栈顶同名；错配/多余的关闭标签原样保留，不猜用户意图
+    const top = stack[stack.length - 1]
+    if (!top || top.name !== tag.name) {
+      i = tag.end
+      continue
+    }
+    stack.pop()
+    if (!stack.length) found.push({ from: top.from, to: tag.end })
+    i = tag.end
+  }
+  // 没闭合的开标签：保持源码，避免把半截 HTML 吞掉
+  return found
 }
 
 /**
@@ -2013,7 +2212,29 @@ type TableAction =
   | 'moveRowDown'
   | 'moveColLeft'
   | 'moveColRight'
+  | 'alignLeft'
+  | 'alignCenter'
+  | 'alignRight'
+  | 'alignNone'
+  | 'deleteTable'
   | 'editSource'
+
+/** 工具栏里的对齐操作：改分隔行对应列的标记，不影响单元格内容 */
+type TableAlign = 'left' | 'center' | 'right' | 'none'
+
+/**
+ * 按现有分隔标记生成新的对齐标记。
+ * 保留原来的短横线长度，避免仅仅切换对齐就让整行宽度跳动。
+ */
+function alignmentMarker(cell: string | undefined, align: TableAlign): string {
+  const raw = (cell ?? '').trim()
+  const coreRaw = raw.replace(/^:+/, '').replace(/:+$/, '').trim()
+  const core = /^-+$/.test(coreRaw) ? coreRaw : '---'
+  if (align === 'left') return `:${core}`
+  if (align === 'center') return `:${core}:`
+  if (align === 'right') return `${core}:`
+  return core
+}
 
 /** 菜单项：[文案, 操作, 当前目标是否允许] */
 type TableMenuItem = [label: string, action: TableAction, enabled: boolean]
@@ -2261,8 +2482,47 @@ function focusCell(view: EditorView, tableFrom: number, row: number, col: number
 }
 
 /**
+ * 当前选中（点击过）的表格工具栏。
+ * 表格 widget 会因每次文档事务重建，选中态必须放在模块级，才能跨重建保留。
+ */
+let activeTableFrom: number | null = null
+let activeTableTarget: { row: number; col: number } | null = null
+let closeActiveTableToolbar: (() => void) | null = null
+
+/** 点击表格外后收起工具栏 */
+function dismissActiveTableToolbar(): void {
+  closeActiveTableToolbar?.()
+}
+
+/**
+ * 全局只装一次：只有在表格外按下指针时才收起工具栏。
+ *
+ * 不用 focusout 判断「失焦」：点同一张表的另一格、工具条按钮触发结构操作、
+ * 组件重建导致的输入框移除，都会发出 focusout，却都不是用户离开表格。
+ * 那会让工具栏在第一次点选后立刻消失，后面的格子没法再操作。
+ */
+let tableToolbarDismissInstalled = false
+function installTableToolbarDismiss(): void {
+  if (tableToolbarDismissInstalled || typeof document === 'undefined') return
+  tableToolbarDismissInstalled = true
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      const target = e.target
+      if (!(target instanceof HTMLElement)) return
+      // 工具条和表格本体内部的点击都不算失焦；点别的表格时先关掉旧工具条，
+      // 随后新表格自己的 mousedown 会把自己设为选中态。
+      if (target.closest('.cm-lp-table.is-active')) return
+      dismissActiveTableToolbar()
+    },
+    true
+  )
+}
+
+/**
  * 表格块：整块渲染成真表格，点格子就地编辑，表格始终保持渲染态。
- * - 点某个单元格：格子上盖一层输入框直接改，Enter / 失焦提交，Tab 跳下一格；
+ * - 点某个单元格：格子上盖一层输入框直接改，Enter / 失焦提交，Tab 跳下一格，并浮出工具条；
+ * - 点工具条：对齐、移动、删除行列 / 表格；
  * - 悬停右侧 / 底部「+」：末尾加一列 / 加一行；
  * - 悬停右上「⋯」：插入、删除、上下左右移动行列，以及「编辑源码」出口。
  * 控件全部放在表格外侧的槽位里，横向滚动只作用于表格本体，不会被裁切。
@@ -2298,6 +2558,19 @@ class TableWidget extends WidgetType {
       return
     }
 
+    if (action === 'deleteTable') {
+      // 整块删掉，连同紧跟其后的换行；否则会留下一个空行。
+      dismissActiveTableToolbar()
+      if (cellEditor) closeCellEditor()
+      const doc = view.state.doc
+      const end = Math.min(doc.length, this.to + (doc.sliceString(this.to, this.to + 1) === '\n' ? 1 : 0))
+      view.dispatch({ changes: { from: this.from, to: end } })
+      view.focus()
+      return
+    }
+
+    // 操作前是否正在编辑某一格：是的话操作完把编辑焦点带到目标的「新位置」
+    const keepCellFocus = !!cellEditor
     const grid = this.rows.map((line) => splitRow(line))
     // 正在编辑的单元格先并进矩阵：一次 dispatch 同时完成「改内容 + 改结构」，
     // 既不会丢掉刚敲的字，也不用分两次 dispatch 让 this.rows 变成旧值
@@ -2306,6 +2579,8 @@ class TableWidget extends WidgetType {
     const lastRow = grid.length - 1
     /** 新数据行：列数与表头对齐，全部留空 */
     const blankRow = (): string[] => new Array(columns).fill('')
+    /** 操作后目标格的新位置；行列移动时跟着内容走，而不是留在原坐标 */
+    let nextTarget: { row: number; col: number } = { row, col }
 
     switch (action) {
       case 'addRow':
@@ -2320,10 +2595,14 @@ class TableWidget extends WidgetType {
         // 至少保留表头 + 分隔行；目标落在表头/分隔行上不删（菜单里也已置灰）
         if (grid.length <= 2 || row < 2) return
         grid.splice(row, 1)
+        // 删掉的是目标行：焦点落到补上来的下一行；没有数据行了就不再跟随
+        nextTarget = grid.length > 2 ? { row: Math.max(2, Math.min(row, grid.length - 1)), col } : { row, col }
         break
       case 'removeCol':
         if (columns <= 1 || col < 0 || col >= columns) return
         grid.forEach((cells) => cells.splice(col, 1))
+        // 删掉的是目标列：焦点落到右侧补上来的那一列；删的是末列则退回前一列
+        nextTarget = { row, col: Math.min(col, columns - 2) }
         break
       case 'rowAbove':
         // 表头之上不能再插行（会破坏表格结构）
@@ -2345,6 +2624,7 @@ class TableWidget extends WidgetType {
         const moved = grid[row - 1]
         grid[row - 1] = grid[row]
         grid[row] = moved
+        nextTarget = { row: row - 1, col }
         break
       }
       case 'moveRowDown': {
@@ -2352,6 +2632,7 @@ class TableWidget extends WidgetType {
         const moved = grid[row + 1]
         grid[row + 1] = grid[row]
         grid[row] = moved
+        nextTarget = { row: row + 1, col }
         break
       }
       case 'moveColLeft': {
@@ -2361,6 +2642,7 @@ class TableWidget extends WidgetType {
           cells[col - 1] = cells[col]
           cells[col] = moved
         }
+        nextTarget = { row, col: col - 1 }
         break
       }
       case 'moveColRight': {
@@ -2370,14 +2652,38 @@ class TableWidget extends WidgetType {
           cells[col + 1] = cells[col]
           cells[col] = moved
         }
+        nextTarget = { row, col: col + 1 }
+        break
+      }
+      case 'alignLeft':
+      case 'alignCenter':
+      case 'alignRight':
+      case 'alignNone': {
+        const delimiter = grid[1]
+        if (!delimiter || col < 0 || col >= delimiter.length) return
+        const align: TableAlign =
+          action === 'alignLeft' ? 'left'
+          : action === 'alignCenter' ? 'center'
+          : action === 'alignRight' ? 'right'
+          : 'none'
+        const marker = alignmentMarker(delimiter[col], align)
+        if (delimiter[col] === marker) return
+        delimiter[col] = marker
         break
       }
     }
 
+    // 模块级目标跟着内容走到新位置。必须在 dispatch 前写好：组件可能在 dispatch 内
+    // 同步重建，晚一步就会按旧坐标渲染工具条（按钮可用性还停在上一个格子）。
+    activeTableFrom = this.from
+    activeTableTarget = nextTarget
     view.dispatch({
       changes: { from: this.from, to: this.to, insert: joinRows(grid) }
     })
     view.focus()
+    // 原先正在编辑这一格：在新位置重新打开编辑框，鼠标 / 键盘焦点都跟着目标走。
+    // 只从悬停选中的目标（没点过格子）则不擅自打开编辑框。
+    if (keepCellFocus) focusCell(view, this.from, nextTarget.row, nextTarget.col)
   }
 
   /** 把正在编辑的单元格内容并进矩阵（结构操作前调用，避免丢掉用户刚输入的文字） */
@@ -2447,7 +2753,10 @@ class TableWidget extends WidgetType {
       button.type = 'button'
       button.className = className
       button.textContent = label
-      button.title = title
+      // 全站统一 tooltip（src/renderer/src/tooltip.ts 的 .tip 浮层）：只写 data-tip，
+      // 不设原生 title，否则系统提示条会和自绘浮层叠在一起。
+      button.dataset.tip = title
+      button.setAttribute('aria-label', title)
       const shield = (e: Event) => {
         e.preventDefault()
         e.stopPropagation()
@@ -2455,6 +2764,106 @@ class TableWidget extends WidgetType {
       button.addEventListener('mousedown', shield)
       button.addEventListener('click', (e) => e.stopPropagation())
       return button
+    }
+
+    /**
+     * 工具栏的选中态。widget 会因文档事务重建，所以状态登记在模块级，
+     * 新 DOM 挂上时按表格起点恢复；点别处则由全局监听收起。
+     */
+    const hideToolbar = (): void => {
+      wrap.classList.remove('is-active')
+      toolbar.setAttribute('aria-hidden', 'true')
+      // padding-top 从 48px 收回 10px，让 CM 重算这一块的高度
+      if (view.dom.isConnected) view.requestMeasure()
+      if (closeActiveTableToolbar === hideToolbar) {
+        closeActiveTableToolbar = null
+        activeTableFrom = null
+        activeTableTarget = null
+      }
+    }
+    const showToolbar = (): void => {
+      if (closeActiveTableToolbar && closeActiveTableToolbar !== hideToolbar) closeActiveTableToolbar()
+      activeTableFrom = this.from
+      activeTableTarget = { row: targetRow, col: targetCol }
+      closeActiveTableToolbar = hideToolbar
+      wrap.classList.add('is-active')
+      toolbar.setAttribute('aria-hidden', 'false')
+      // 先加类再重测：CM6 要把新增的上内边距算进这一块的高度
+      if (view.dom.isConnected) view.requestMeasure()
+    }
+
+    const toolbar = document.createElement('div')
+    toolbar.className = 'cm-lp-table-toolbar'
+    toolbar.setAttribute('aria-hidden', 'true')
+
+    /** 简单的静态图标，避免引入图标库；全是固定字符串，不接受外部输入 */
+    const svgIcon = (kind: 'alignLeft' | 'alignCenter' | 'alignRight' | 'trash'): string => {
+      const line = (y: number, x1: number, x2: number): string =>
+        `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`
+      if (kind === 'alignLeft') {
+        return `<svg viewBox="0 0 20 20" width="15" height="15">${line(5, 3, 17)}${line(10, 3, 12)}${line(15, 3, 15)}</svg>`
+      }
+      if (kind === 'alignCenter') {
+        return `<svg viewBox="0 0 20 20" width="15" height="15">${line(5, 3, 17)}${line(10, 6, 14)}${line(15, 4, 16)}</svg>`
+      }
+      if (kind === 'alignRight') {
+        return `<svg viewBox="0 0 20 20" width="15" height="15">${line(5, 3, 17)}${line(10, 8, 17)}${line(15, 5, 17)}</svg>`
+      }
+      return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10M9 9v4M11 9v4"/></svg>`
+    }
+
+    const separator = (): HTMLSpanElement => {
+      const sep = document.createElement('span')
+      sep.className = 'tb-sep'
+      return sep
+    }
+
+    /** 工具条按钮：沿用 makeButton 的事件遮挡，点完不改焦点也不改选区 */
+    const tbButton = (
+      className: string,
+      content: string,
+      title: string,
+      action: TableAction,
+      enabled = true,
+      asHtml = false
+    ): HTMLButtonElement => {
+      const button = makeButton(`tb ${className}`, '', title)
+      if (asHtml) button.innerHTML = content
+      else button.textContent = content
+      button.disabled = !enabled
+      button.addEventListener('click', () => {
+        this.applyAction(view, action, targetRow, targetCol)
+      })
+      return button
+    }
+
+    /** 按当前选中的格子重建工具条：不可用的操作置灰，免得点了没反应 */
+    const renderToolbar = (): void => {
+      toolbar.textContent = ''
+      toolbar.append(
+        tbButton('tb-icon', svgIcon('alignLeft'), '本列左对齐', 'alignLeft', colCount > 0, true),
+        tbButton('tb-icon', svgIcon('alignCenter'), '本列居中对齐', 'alignCenter', colCount > 0, true),
+        tbButton('tb-icon', svgIcon('alignRight'), '本列右对齐', 'alignRight', colCount > 0, true),
+        separator(),
+        tbButton('tb-icon', '↑', '上移本行', 'moveRowUp', targetRow >= 3),
+        tbButton('tb-icon', '↓', '下移本行', 'moveRowDown', targetRow >= 2 && targetRow < rowCount - 1),
+        tbButton('tb-icon', '←', '左移本列', 'moveColLeft', targetCol > 0),
+        tbButton('tb-icon', '→', '右移本列', 'moveColRight', targetCol < colCount - 1),
+        tbButton('tb-icon', '↻', '清除本列对齐', 'alignNone', colCount > 0),
+        separator(),
+        tbButton('tb-text', '删除行', '删除本行', 'removeRow', targetRow >= 2 && rowCount > 2),
+        tbButton('tb-text', '删除列', '删除本列', 'removeCol', colCount > 1),
+        tbButton('tb-icon tb-danger', svgIcon('trash'), '删除整张表格', 'deleteTable', true, true)
+      )
+    }
+    renderToolbar()
+    // 切换表格/笔记时，同一位置的 widget 会重建；按模块级状态恢复展开和操作目标
+    if (activeTableFrom === this.from && activeTableTarget) {
+      targetRow = activeTableTarget.row
+      targetCol = activeTableTarget.col
+      pinned = true
+      renderToolbar()
+      showToolbar()
     }
 
     const addCol = makeButton('cm-lp-table-add cm-lp-table-add-col', '+', '在右侧新增列')
@@ -2520,7 +2929,7 @@ class TableWidget extends WidgetType {
 
     more.addEventListener('click', () => (menu.hidden ? openMenu() : closeMenu()))
 
-    wrap.append(more, addCol, addRow, menu)
+    wrap.append(toolbar, more, addCol, addRow, menu)
 
     // 记录悬停目标：只更新不清空，鼠标移向按钮时目标保持不变。
     // 点选过的格子（pinned）不再被悬停改写 —— 见 pinned 的说明
@@ -2537,6 +2946,7 @@ class TableWidget extends WidgetType {
       targetRow = domIndex === 0 ? 0 : domIndex + 1
       targetCol = [...row.children].indexOf(cell)
       targetCell = cell as HTMLElement
+      if (wrap.classList.contains('is-active')) renderToolbar()
     })
 
     wrap.addEventListener('mousedown', (e) => {
@@ -2544,7 +2954,11 @@ class TableWidget extends WidgetType {
 
       // 控件自己的 mousedown 已经 preventDefault，这里直接放过；
       // 否则会落到最后「点空白处」的分支，把刚打开的菜单和光标位置一起打乱
-      if (target?.closest('.cm-lp-table-more, .cm-lp-table-add, .cm-lp-table-menu')) return
+      if (
+        target?.closest(
+          '.cm-lp-table-toolbar, .cm-lp-table-more, .cm-lp-table-add, .cm-lp-table-menu'
+        )
+      ) return
 
       // 点在自己的编辑框上：交给浏览器放光标，不能 preventDefault，否则点不到想改的位置
       if (target?.closest('.cm-lp-table-cell-input')) return
@@ -2576,6 +2990,9 @@ class TableWidget extends WidgetType {
         targetCol = col
         targetCell = cell as HTMLElement
         pinned = true
+        // 点击表格即浮出工具条，并把工具条的操作目标锁在这一格
+        renderToolbar()
+        showToolbar()
         // 正在编辑另一格：先提交当前内容，再接力打开这一格（提交会让组件重建）
         if (cellEditor && cellEditor.cell !== cell) {
           commitCellEdit(view, this.from, { row: lineIndex, col })
@@ -2590,6 +3007,9 @@ class TableWidget extends WidgetType {
       if (!menu.hidden) closeMenu()
       pinned = false
       if (cellEditor) commitCellEdit(view, this.from, null)
+      // 点在表格自己的留白上同样算「选中这张表」
+      renderToolbar()
+      showToolbar()
     })
 
     return wrap
@@ -2910,22 +3330,60 @@ interface MathBlockRange {
 }
 
 /**
- * 找出 `$$` 开头的多行公式块。
- * 只在 `$$` 独占行首时才认，避免把正文里的 "花费 $$ 表示…" 当成公式开头；
+ * 找出 `$$…$$` 公式块：单行写法和 `$$` 独占行的多行写法都支持。
+ *
+ * 单行写法（`$$(2585.62)_{10}=…$$`、`> $$x^{-y}=…$$`）以前被这里跳过，
+ * 而行内公式规则又刻意避开含 `$$` 的行，结果整行显示成源码。
+ * 多行块仍要求 `$$` 独占行首，避免把正文里的 "花费 $$ 表示…" 当成公式开头；
  * 没闭合就不算块，避免一个手误吃掉后面半篇笔记。
  */
-function findMathBlocks(doc: Text): MathBlockRange[] {
+function findMathBlocks(state: EditorState): MathBlockRange[] {
+  const doc = state.doc
   const out: MathBlockRange[] = []
 
+  // 代码围栏里的 `echo $$`、示例里的 `` `$$x$$` `` 都不是公式，
+  // 用语法树把这些行排除，避免和代码块 widget 的整行替换打架
+  const codeLines = new Set<number>()
+  syntaxTree(state).iterate({
+    enter: (node) => {
+      if (node.name !== 'FencedCode' && node.name !== 'InlineCode') return
+      const first = doc.lineAt(node.from).number
+      const last = doc.lineAt(Math.max(node.from, node.to - 1)).number
+      for (let i = first; i <= last; i++) codeLines.add(i)
+    }
+  })
+
   for (let n = 1; n <= doc.lines; n++) {
-    const text = doc.line(n).text
+    if (codeLines.has(n)) continue
+    const line = doc.line(n)
+    const text = line.text
     const open = text.indexOf('$$')
     if (open === -1) continue
-    if (text.slice(0, open).trim()) continue
+    const prefix = text.slice(0, open)
+    // 引用行 `> $$…$$` 也算块；其它前缀（比如 `**$$`）不当公式
+    if (prefix.trim() && !/^[\s>]+$/.test(prefix)) continue
 
     const rest = text.slice(open + 2)
-    // 同一行闭合的 $$x$$ 由行内规则处理，这里跳过
-    if (rest.includes('$$')) continue
+    if (rest.includes('$$')) {
+      // 单行 $$…$$：块级公式，不是两个行内公式
+      const close = text.indexOf('$$', open + 2)
+      // 闭合后还有正文就交给普通段落，别把后半行吞进公式
+      if (close === -1 || text.slice(close + 2).trim()) continue
+      const tex = text.slice(open + 2, close)
+      if (!tex.trim()) continue
+      out.push({
+        from: line.from,
+        to: line.to,
+        codeFrom: line.from + open + 2,
+        codeTo: line.from + close,
+        startLine: n,
+        endLine: n,
+        tex,
+        source: tex
+      })
+      continue
+    }
+    if (prefix.trim()) continue
 
     const parts: string[] = []
     if (rest.trim()) parts.push(rest)
@@ -3023,7 +3481,7 @@ function buildBlockDecorations(state: EditorState, opts: LivePreviewOptions): De
       )
     }
   }
-  for (const block of findMathBlocks(state.doc)) {
+  for (const block of findMathBlocks(state)) {
     add(
       block,
       new MathBlockWidget(
@@ -3138,7 +3596,7 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
   for (const block of findTableBlocks(doc, dirOf(opts.noteRel))) markLines(block)
   for (const block of findPdfBlocks(doc)) markLines(block)
   for (const block of findRichBlocks(state)) markLines(block)
-  for (const block of findMathBlocks(doc)) markLines(block)
+  for (const block of findMathBlocks(state)) markLines(block)
 
   // 4) 复选框、图片、双链、高亮、闪卡：按行扫，规则简单且可预期
   const firstLine = doc.lineAt(from).number
@@ -3369,21 +3827,19 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
       )
     }
 
-    // 行内 HTML：列表项里的 <span style="color:red">…</span> 这类写法
-    // 只处理「同一行内成对」的标签，跨行结构留给 HTMLBlock 整块渲染
-    // a / img 是 MD-007 补的：Typora 导出的笔记常见 <img src="attachments/x.png" width="300">
-    const inlineHtmlRe =
-      /<(span|b|i|u|s|strong|em|mark|code|small|sup|sub|kbd|font|del|ins|q|cite|abbr|a)\b[^<>]*>[^<>]*<\/\1>|<img\b[^<>]*\/?>|<br\s*\/?>/gi
-    inlineHtmlRe.lastIndex = 0
-    while ((match = inlineHtmlRe.exec(body)) !== null) {
-      const start = line.from + base + match.index
-      const end = start + match[0].length
+    // 行内 HTML：列表项里的 <span style="color:red">**重点**</span> 这类写法。
+    // 标签可以嵌套，标签里的 Markdown 也要按正文规则渲染（和分屏预览一致），
+    // 所以整段交给 renderInline，而不是把原始标签字符串直接塞进 innerHTML。
+    for (const range of findInlineHtmlRanges(body)) {
+      const start = line.from + base + range.from
+      const end = line.from + base + range.to
       if (touches(start, end)) continue
-      const raw = /^<img\b/i.test(match[0])
-        ? rewriteInlineImgSrc(match[0], dirOf(opts.noteRel))
-        : match[0]
-      const html = sanitizeHtml(raw)
-      // 净化后为空说明整段都是危险内容，保留原文更安全
+      const snippet = body.slice(range.from, range.to)
+      const raw = /^<img\b/i.test(snippet)
+        ? rewriteInlineImgSrc(snippet, dirOf(opts.noteRel))
+        : snippet
+      // renderInline 内部已做净化；净化后为空说明整段都是危险内容，保留原文更安全
+      const html = renderInline(raw, dirOf(opts.noteRel))
       if (!html) continue
       decos.push(
         Decoration.replace({ widget: new InlineHtmlWidget(html, opts.onOpenHref) }).range(start, end)
@@ -3492,6 +3948,7 @@ function buildDecorations(view: EditorView, opts: LivePreviewOptions): Decoratio
  * 注意：每次切换笔记都要用新的 opts 重新配置，否则图片相对路径与 frontmatter 回调会串。
  */
 export function livePreview(opts: LivePreviewOptions) {
+  installTableToolbarDismiss()
   return [
     previewTheme,
     createBlockField(opts),

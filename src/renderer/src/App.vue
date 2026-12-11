@@ -474,12 +474,13 @@ async function resetZoom(): Promise<void> {
 }
 
 /**
- * 字号滚轮：正文字号与编辑字号一起走一格，保留两者原有差值。
+ * 字号滚轮：正文与编辑字号设为同一个值，让提示框、设置页「正文字号」
+ * 和「编辑字号」三处显示始终一致。以前保留两者差值（14/13），结果滚轮
+ * 提示显示正文的数字，用户却盯着下限为 11 的编辑字号栏，永远差 1。
  * workspace.config 要等 IPC 回来才更新，快速滚轮时拿它当基准会丢档，
  * 所以用 pendingFont 记住最新目标，写盘串行排队；界面先即时预览。
  */
-const FONT_BODY_RANGE = { min: 12, max: 20 }
-const FONT_EDIT_RANGE = { min: 11, max: 20 }
+const FONT_SIZE_RANGE = { min: 12, max: 20 }
 let pendingFont: { body: number; edit: number } | null = null
 let fontWriteChain: Promise<void> = Promise.resolve()
 
@@ -511,18 +512,16 @@ function queueFontWrite(body: number, edit: number): void {
 }
 
 function stepFontSize(delta: number): void {
-  const base = pendingFont ?? {
-    body: workspace.config.bodyFontSize,
-    edit: workspace.config.editFontSize
-  }
-  const body = clamp(base.body + delta, FONT_BODY_RANGE.min, FONT_BODY_RANGE.max)
-  const edit = clamp(base.edit + delta, FONT_EDIT_RANGE.min, FONT_EDIT_RANGE.max)
-  if (body === base.body && edit === base.edit) return
+  // 以正在显示的字号（含未落盘的预览）为基准，避免快速滚轮丢档
+  const base = pendingFont?.body ?? workspace.config.bodyFontSize
+  const size = clamp(base + delta, FONT_SIZE_RANGE.min, FONT_SIZE_RANGE.max)
+  if (size === base) return
 
-  pendingFont = { body, edit }
-  applyFontPreview(body, edit)
-  showHint(`字号 ${body} px`)
-  queueFontWrite(body, edit)
+  // 正文与编辑同值：提示显示的数字 = 设置页两栏的数字
+  pendingFont = { body: size, edit: size }
+  applyFontPreview(size, size)
+  showHint(`字号 ${size} px`)
+  queueFontWrite(size, size)
 }
 
 // 切换工作区会重新读盘覆盖字号，丢掉尚未落盘的本地预览基准

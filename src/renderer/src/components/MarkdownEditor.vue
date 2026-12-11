@@ -573,6 +573,15 @@ async function runDocAction(action: string): Promise<void> {
     case 'insert-task':
       insertSnippet(view, '\n- [ ] 待办事项', '待办事项')
       break
+    case 'cursor-above':
+      addCursorVertically(-1)
+      break
+    case 'cursor-below':
+      addCursorVertically(1)
+      break
+    case 'cursor-clear':
+      simplifySelection()
+      break
   }
 }
 
@@ -669,6 +678,11 @@ function openFloat(kind: FloatKind, from: number, query: string, pos: number): v
 
 /** 光标附近的文本决定要不要开浮层；选区不为空时一律收起 */
 function syncFloat(state: EditorState): void {
+  // 列编辑（多光标）时不弹浮层：否则一列列表项每行行首的 / 都会抢一次菜单
+  if (state.selection.ranges.length > 1) {
+    if (float.value) float.value = null
+    return
+  }
   const sel = state.selection.main
   if (sel.from !== sel.to) {
     if (float.value) float.value = null
@@ -688,6 +702,55 @@ function syncFloat(state: EditorState): void {
     return
   }
   if (float.value) float.value = null
+}
+
+/**
+ * 在上一行 / 下一行同列加一个光标（IDE 里 Ctrl+Alt+↑/↓ 的那个）。
+ *
+ * basicSetup 只给了「Alt + 拖动」的矩形选择，没有键盘加光标；
+ * 而「给一列列表项统一加前缀」这种活儿，键盘连按比拖准得多。
+ *
+ * 列位置优先用屏幕 x 反查（中文、全角标点、制表符混排也能对齐），
+ * 拿不到坐标（目标行在视口外）就退回字符偏移。
+ */
+function addCursorVertically(dir: -1 | 1): boolean {
+  if (!view) return false
+  const state = view.state
+  const ranges = state.selection.ranges
+  const sorted = [...ranges].sort((a, b) => a.head - b.head)
+  const edge = dir < 0 ? sorted[0] : sorted[sorted.length - 1]
+  const line = state.doc.lineAt(edge.head)
+  const targetNo = line.number + dir
+  // 已经在首/末行：吃掉按键，避免落到 CM 默认的「扩选一行」
+  if (targetNo < 1 || targetNo > state.doc.lines) return true
+
+  const target = state.doc.line(targetNo)
+  let pos = -1
+  const at = view.coordsAtPos(edge.head)
+  const anchorTop = view.coordsAtPos(target.from)
+  if (at && anchorTop) {
+    const hit = view.posAtCoords({ x: at.left, y: anchorTop.top + 2 })
+    if (hit != null && hit >= target.from && hit <= target.to) pos = hit
+  }
+  if (pos < 0) pos = target.from + Math.min(edge.head - line.from, target.length)
+
+  // 这一行同位置已经有光标了，就别再叠一个（连按到底时不会越加越多）
+  if (ranges.some((r) => r.empty && r.head === pos)) return true
+
+  view.dispatch({
+    selection: EditorSelection.create([...ranges, EditorSelection.cursor(pos)], ranges.length),
+    scrollIntoView: true
+  })
+  return true
+}
+
+/** 多光标时按 Esc 只留主光标，回到普通编辑（和 VS Code 一致） */
+function simplifySelection(): boolean {
+  if (!view) return false
+  const sel = view.state.selection
+  if (sel.ranges.length <= 1) return false
+  view.dispatch({ selection: EditorSelection.cursor(sel.main.head) })
+  return true
 }
 
 /** 键盘移动选中项后把它滚进可视区，列表比浮层高时也能看到 */
@@ -994,6 +1057,8 @@ function createState(relPath: string): EditorState {
     doc: getText(relPath),
     extensions: [
       basicSetup,
+      // 列编辑入口一：Alt+单击在点击处再加一个光标（和 IDE 一致）
+      EditorView.clickAddsSelectionRange.of((event) => event.altKey),
       markdown(),
       editorTheme,
       fontCompartment.of(fontTheme(props.mode)),
@@ -1016,12 +1081,18 @@ function createState(relPath: string): EditorState {
           { key: 'ArrowUp', run: () => moveFloat(-1) },
           { key: 'Enter', run: () => chooseFloat() },
           { key: 'Tab', run: () => chooseFloat() },
+          // 列编辑：Cmd+Option+↑/↓（Win 是 Ctrl+Alt+↑/↓）逐行加光标
+          { key: 'Mod-Alt-ArrowUp', run: () => addCursorVertically(-1) },
+          { key: 'Mod-Alt-ArrowDown', run: () => addCursorVertically(1) },
           {
             key: 'Escape',
             run: () => {
-              if (!float.value) return false
-              closeFloat()
-              return true
+              if (float.value) {
+                closeFloat()
+                return true
+              }
+              // 浮层没开时，Esc 用来退出列编辑
+              return simplifySelection()
             }
           },
           // 兜底：Ctrl+F 在 basicSetup 里也绑了 CM 自带的搜索面板，
@@ -1418,6 +1489,13 @@ defineExpose({ focusLine, buildExportHtml, openFind })
             class="dc-item"
             @click="runDocAction(item.key)"
           >{{ item.label }}<span v-if="item.hk" class="dc-hk">{{ item.hk }}</span></div>
+        </div>
+      </div>
+      <div class="dc-item has-sub">列编辑
+        <div class="dc-sub">
+          <div class="dc-item" @click="runDocAction('cursor-above')">向上加光标<span class="dc-hk">Ctrl+Alt+↑</span></div>
+          <div class="dc-item" @click="runDocAction('cursor-below')">向下加光标<span class="dc-hk">Ctrl+Alt+↓</span></div>
+          <div class="dc-item" @click="runDocAction('cursor-clear')">退出多光标<span class="dc-hk">Esc</span></div>
         </div>
       </div>
       <div class="dc-sep" />
