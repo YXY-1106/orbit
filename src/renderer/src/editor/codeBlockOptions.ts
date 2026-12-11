@@ -30,6 +30,9 @@ export const codeBlockOptions: CodeBlockOptions = {
  */
 export let codeBlockOptionsVersion = 0
 
+/** 代码块设置变化的订阅者：实时预览与分屏预览各自注册，配置保存后立即重渲染 */
+const codeSettingsListeners = new Set<() => void>()
+
 /** 由工作区配置更新选项；值已在主进程清洗过，这里只做同步 */
 export function setCodeBlockOptions(config: WorkspaceConfig): void {
   const next = {
@@ -46,6 +49,15 @@ export function setCodeBlockOptions(config: WorkspaceConfig): void {
   ) return
   Object.assign(codeBlockOptions, next)
   codeBlockOptionsVersion += 1
+  // 实时预览插件不会「自己」检查版本：设置面板改完配置必须主动推它一把，否则要等下一次
+  // 文档/选区事务，表现就是关掉设置后代码块还是旧样子，重新打开笔记才刷新。
+  for (const notify of codeSettingsListeners) notify()
+}
+
+/** 订阅代码块设置变化；设置面板保存后用来强制刷新已打开的预览 */
+export function onCodeSettingsChanged(notify: () => void): () => void {
+  codeSettingsListeners.add(notify)
+  return () => codeSettingsListeners.delete(notify)
 }
 
 /**

@@ -1,6 +1,6 @@
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
-import { StateField, type EditorState, type Range, type Text } from '@codemirror/state'
+import { StateEffect, StateField, type EditorState, type Range, type Text } from '@codemirror/state'
 import hljs from 'highlight.js/lib/common'
 import { dirOf, orbitUrl, splitImageTarget } from './assets'
 import { sanitizeHtml } from './sanitize'
@@ -10,7 +10,8 @@ import { renderInline } from './markdownPipeline'
 import {
   codeBlockOptions,
   codeBlockOptionsVersion,
-  lineNumbersText
+  lineNumbersText,
+  onCodeSettingsChanged
 } from './codeBlockOptions'
 import { langLabel, normalizeLang } from './codeLanguages'
 import { checkCode, issueTitle, snippetsFor } from './codeAssist'
@@ -2785,13 +2786,21 @@ function syntaxTreeProgressed(before: EditorState, after: EditorState): boolean 
   return syntaxTree(before) !== syntaxTree(after)
 }
 
+/** 代码块设置变化后显式请求重建块装饰（空事务不会触发 StateField 的 update 重建） */
+const rebuildCodeBlocks = StateEffect.define<null>()
+
 function createBlockField(opts: LivePreviewOptions) {
   return StateField.define<DecorationSet>({
     create(state) {
       return buildBlockDecorations(state, opts)
     },
     update(deco, tr) {
-      if (tr.docChanged || tr.selection || syntaxTreeProgressed(tr.startState, tr.state))
+      if (
+        tr.docChanged ||
+        tr.selection ||
+        syntaxTreeProgressed(tr.startState, tr.state) ||
+        tr.effects.some((e) => e.is(rebuildCodeBlocks))
+      )
         return buildBlockDecorations(tr.state, opts)
       return deco
     },
@@ -3491,9 +3500,22 @@ export function livePreview(opts: LivePreviewOptions) {
         decorations: DecorationSet
         /** 上一次构建装饰时的代码块设置版本 */
         private codeSettingsVersion = codeBlockOptionsVersion
+        /** 设置变化时主动推一次空事务；组件销毁时退订，避免持有已销毁的 view */
+        private offSettings: () => void
 
         constructor(view: EditorView) {
           this.decorations = buildDecorations(view, opts)
+          // 代码块 widget 由 createBlockField 生成，只有显式 effect 才能触发它重建；
+          // 空事务既不会进 StateField.update，也不会更新这里的行内装饰。
+          this.offSettings = onCodeSettingsChanged(() => {
+            if (view.dom.isConnected) {
+              view.dispatch({ effects: rebuildCodeBlocks.of(null) })
+            }
+          })
+        }
+
+        destroy() {
+          this.offSettings()
         }
 
         update(update: ViewUpdate) {

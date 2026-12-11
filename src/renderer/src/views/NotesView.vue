@@ -110,6 +110,9 @@ interface TabDrag {
   startX: number
   startY: number
   moved: boolean
+  /** 指针捕获要等确认是拖拽后再做，否则点击关闭按钮会被改派到标签上 */
+  pointerId: number
+  el: HTMLElement
   /** 拖拽过 8px 后就开始后台加载窗口，松手时直接显示，把加载时间藏进拖拽手势 */
   prepared?: Promise<number>
 }
@@ -523,8 +526,17 @@ function discardPrepared(drag: TabDrag | null): void {
 
 function onTabPointerDown(tab: NoteTab, e: PointerEvent): void {
   if (e.button !== 0 || !isNotePath(tab.relPath)) return
-  tabDrag.value = { relPath: tab.relPath, startX: e.clientX, startY: e.clientY, moved: false }
-  ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
+  // 关闭按钮在标签内部：它自己的 click.stop 才能生效，这里不能先做指针捕获，
+  // 否则 capture 会把 pointerup/click 的目标改派到标签 div 上，按钮点了就像没反应。
+  if ((e.target as HTMLElement).closest('button')) return
+  tabDrag.value = {
+    relPath: tab.relPath,
+    startX: e.clientX,
+    startY: e.clientY,
+    moved: false,
+    pointerId: e.pointerId,
+    el: e.currentTarget as HTMLElement
+  }
 }
 
 function onTabPointerMove(e: PointerEvent): void {
@@ -534,6 +546,8 @@ function onTabPointerMove(e: PointerEvent): void {
   if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) <= 8) return
 
   drag.moved = true
+  // 确认是拖拽之后才捕获指针：普通点击（含关闭按钮）保持原来的事件目标
+  drag.el.setPointerCapture?.(drag.pointerId)
   // 一确认是拖拽就后台加载窗口，把最耗时的部分和拖拽动作重叠掉
   drag.prepared = window.orbit.window.prepareNote(drag.relPath).catch(() => 0)
 }

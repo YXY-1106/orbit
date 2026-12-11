@@ -38,6 +38,18 @@
   word-break: normal;
 }
 
+/* 显示行号时：flex 让行号列与代码成为两个并排的块，各自从顶部对齐。
+   原先行号是 inline-block、代码是 inline，行号列有 N 行高时代码首行的基线会被
+   对齐到整列底部（截图里 function 掉到第 8 行）；flex 从根上消除这种基线干扰。 */
+.md-code.has-lines,
+:root[data-code-wrap='wrap'] .md-code.has-lines {
+  display: flex;
+  align-items: flex-start;
+  /* 一行逻辑行 = 一个视觉行：软换行会让代码视觉行多于行号，仍然逐行错位。长行改为横向滚动。 */
+  white-space: pre;
+  word-break: normal;
+}
+
 .md-code code {
   background: transparent;
   padding: 0;
@@ -59,12 +71,18 @@
 
 /* 行号列：贴左排列成一列，与正文共用行高；不参与文本选择，复制按钮也带不走它。 */
 .md-code-lines {
-  display: inline-block;
+  /* flex 子项：固定宽度、不伸缩，行号列钉在左侧不随代码横向滚动 */
+  display: block;
+  flex: 0 0 38px;
+  position: sticky;
+  left: 0;
+  z-index: 1;
   box-sizing: border-box;
   width: 38px;
   margin-right: 12px;
   padding-right: 10px;
   border-right: 1px solid var(--line);
+  background: #f7f8fa;
   white-space: pre;
   text-align: left;
   color: var(--ink-4);
@@ -75,7 +93,10 @@
 }
 
 .md-code.has-lines code {
-  display: inline;
+  /* flex 子项：代码占满剩余宽度，内容超宽时由 pre 横向滚动 */
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* 代码块头部：语言与复制都悬停时出现；校验小球浮在右下角 */

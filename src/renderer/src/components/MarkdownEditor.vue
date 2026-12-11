@@ -20,6 +20,7 @@ import { hydrateMermaid, renderMarkdown } from '../editor/markdownPipeline'
 import { openLanguagePicker } from '../editor/codeLanguagePicker'
 import { changeFenceLanguage } from '../editor/codeFence'
 import { buildPrintableHtml } from '../editor/exportHtml'
+import { onCodeSettingsChanged } from '../editor/codeBlockOptions'
 import { dirOf } from '../editor/assets'
 import { editorStates, caret, getText, notes } from '../stores/notes'
 import { setWorkspaceConfig, workspace } from '../composables/useWorkspace'
@@ -121,6 +122,7 @@ function editorPrefsEffects() {
 
 let view: EditorView | null = null
 let renderTimer: ReturnType<typeof setTimeout> | null = null
+let offCodeSettings: (() => void) | null = null
 
 const rendered = ref('')
 
@@ -1100,12 +1102,18 @@ onMounted(() => {
   syncModeToView()
   if (props.mode === 'split') renderNow(view.state.doc.toString())
   view.focus()
+  // 代码块设置（行号 / 换行 / 缩进 / 默认语言）改完立即重渲染分屏预览，
+  // 不必关掉设置再重新打开笔记
+  offCodeSettings = onCodeSettingsChanged(() => {
+    if (view && props.mode === 'split') renderNow(view.state.doc.toString())
+  })
   // 启动恢复：快照里的光标位置可能比编辑器先到，这里补上
   applyPendingCursor()
 })
 
 onBeforeUnmount(() => {
   if (renderTimer) clearTimeout(renderTimer)
+  offCodeSettings?.()
   document.removeEventListener('mousedown', onOutsidePointerDown)
   document.removeEventListener('keydown', onDocMenuKeydown)
   if (view) {
