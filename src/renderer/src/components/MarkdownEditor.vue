@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { EditorState, Compartment, Prec } from '@codemirror/state'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { EditorSelection, EditorState, Compartment, Prec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { basicSetup } from 'codemirror'
 import {
@@ -15,13 +15,13 @@ import {
   setSearchQuery
 } from '@codemirror/search'
 import { markdown } from '@codemirror/lang-markdown'
-import { autocompletion, type CompletionSource } from '@codemirror/autocomplete'
 import { livePreview } from '../editor/livePreview'
 import { hydrateMermaid, renderMarkdown } from '../editor/markdownPipeline'
 import { buildPrintableHtml } from '../editor/exportHtml'
 import { dirOf } from '../editor/assets'
 import { editorStates, caret, getText, notes } from '../stores/notes'
 import { workspace } from '../composables/useWorkspace'
+import { useKeyCommand } from '../composables/useKeymap'
 import { notesUi } from '../composables/useNotesUi'
 import {
   clearInline,
@@ -55,6 +55,8 @@ const emit = defineEmits<{
   (e: 'open-file', target: string): void
   /** 点击标签胶囊：交给上层打开搜索并预填 */
   (e: 'open-tag', name: string): void
+  /** 右键菜单里的「历史版本」：弹窗由 NotesView 承载 */
+  (e: 'open-history'): void
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -89,6 +91,7 @@ const replaceQuery = ref('')
 const hitIndex = ref(0)
 const hitTotal = ref(0)
 const findInputEl = ref<HTMLInputElement | null>(null)
+const replaceInputEl = ref<HTMLInputElement | null>(null)
 
 /**
  * 基础主题：只放与模式无关的东西（内边距、光标、滚动区）。
@@ -139,34 +142,49 @@ function fontTheme(mode: 'live' | 'source' | 'split') {
   return mode === 'live' ? previewFontTheme : sourceFontTheme
 }
 
-/** 工作区里所有 Markdown 笔记的标题，供 [[ 补全使用 */
-function noteTitles(): string[] {
-  const out: string[] = []
+/** 一条可插入的双链目标：标题用于显示，relPath 用于算相对路径 */
+interface NoteLink {
+  title: string
+  relPath: string
+  dir: string
+}
+
+/** 工作区里所有 Markdown 笔记，供 [[ 选择器使用 */
+function noteLinks(): NoteLink[] {
+  const out: NoteLink[] = []
   const walk = (nodes: WorkspaceNode[]): void => {
     for (const node of nodes) {
-      if (node.type === 'dir') walk(node.children ?? [])
-      else if (/\.md$/i.test(node.name)) out.push(node.name.replace(/\.md$/i, ''))
+      if (node.type === 'dir') {
+        walk(node.children ?? [])
+      } else if (/\.md$/i.test(node.name)) {
+        const i = node.relPath.lastIndexOf('/')
+        out.push({
+          title: node.name.replace(/\.md$/i, ''),
+          relPath: node.relPath,
+          dir: i === -1 ? '' : node.relPath.slice(0, i)
+        })
+      }
     }
   }
   walk(workspace.tree)
   return out
 }
 
-/** [[ 触发的双链补全 */
-const wikiLinkSource: CompletionSource = (context) => {
-  const before = context.matchBefore(/\[\[[^\]\n]*$/)
-  if (!before) return null
-  if (before.from === before.to && !context.explicit) return null
-  const typed = context.state.sliceDoc(before.from + 2, context.pos)
-  const lower = typed.toLowerCase()
-  return {
-    from: before.from + 2,
-    options: noteTitles()
-      .filter((name) => name.toLowerCase().includes(lower))
-      .slice(0, 30)
-      .map((name) => ({ label: name, apply: `${name}]]` })),
-    validFor: /^[^\]\n]*$/
-  }
+/** 从当前笔记指向目标笔记的相对路径，写成标准 Markdown 链接用 */
+function relativeLink(fromRel: string, toRel: string): string {
+  const fromDir = fromRel.split('/').slice(0, -1)
+  const toParts = toRel.split('/')
+  let i = 0
+  while (i < fromDir.length && i < toParts.length - 1 && fromDir[i] === toParts[i]) i += 1
+  const up = new Array(fromDir.length - i).fill('..') as string[]
+  const rel = [...up, ...toParts.slice(i)].join('/')
+  // 空格、# 这类字符按 Markdown 规范做百分号编码，打开时再解码。
+  // 括号要单独处理：encodeURIComponent 不编码 ()，而 `[文字](地址)` 的解析到
+  // 第一个 `)` 就截止，文件名里带括号会把链接截断。
+  return rel
+    .split('/')
+    .map((seg) => encodeURIComponent(seg).replace(/\(/g, '%28').replace(/\)/g, '%29'))
+    .join('/')
 }
 
 /** 点击双链跳转（由 NotesView 决定打开还是提示新建） */
@@ -325,6 +343,12 @@ function closeDocMenu(): void {
   docCtx.value = null
 }
 
+/** 点空白处同时收起右键菜单与斜杠/双链浮层（菜单自身会 stop 掉冒泡） */
+function onOutsidePointerDown(): void {
+  closeDocMenu()
+  closeFloat()
+}
+
 function onDocMenuKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') closeDocMenu()
 }
@@ -443,12 +467,224 @@ async function runDocAction(action: string): Promise<void> {
       insertSnippet(view, new Date().toISOString().slice(0, 10))
       break
     case 'insert-wiki':
-      insertSnippet(view, '[[笔记标题]]', '笔记标题')
+      // 只插入触发串，选择器会接着弹出；选完写入的是标准 Markdown 链接
+      insertSnippet(view, '[[')
       break
     case 'insert-task':
       insertSnippet(view, '\n- [ ] 待办事项', '待办事项')
       break
   }
+}
+
+/* ------------------------------------------------------------------
+   斜杠菜单 / 双链选择器
+   两者共用一个浮层：输入 / 唤出命令，输入 [[ 唤出文档选择。
+   查询词直接来自文档（不额外做输入框），插入时把触发串一并替换掉。
+   ------------------------------------------------------------------ */
+interface MenuItem {
+  group: string
+  label: string
+  desc: string
+  icon: string
+  /** 中文 + 拼音关键词，用来筛选 */
+  kw: string
+  snippet: string
+  placeholder?: string
+}
+
+const SLASH_ITEMS: MenuItem[] = [
+  { group: '基础块', label: '正文', desc: '普通段落', icon: '¶', kw: 'zhengwen paragraph p', snippet: '\n普通正文段落\n' },
+  { group: '基础块', label: '标题 2', desc: '二级标题', icon: 'H', kw: 'biaoti title h2', snippet: '\n## 二级标题\n' },
+  { group: '基础块', label: '表格', desc: '插入 2×2 表格', icon: '▦', kw: 'biaoge table', snippet: '\n| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |\n', placeholder: '列 1' },
+  { group: '基础块', label: '无序列表', desc: '圆点列表', icon: '≡', kw: 'liebiao list ul', snippet: '\n- 列表项\n', placeholder: '列表项' },
+  { group: '基础块', label: '任务列表', desc: '可勾选待办', icon: '☑', kw: 'renwu todo task', snippet: '\n- [ ] 待办项\n', placeholder: '待办项' },
+  { group: '基础块', label: '引用', desc: '引用段落', icon: '❞', kw: 'yinyong quote', snippet: '\n> 引用内容\n', placeholder: '引用内容' },
+  { group: '基础块', label: '代码块', desc: '带语言标识的围栏', icon: '{}', kw: 'daimakuai code', snippet: '\n```js\n代码\n```\n', placeholder: '代码' },
+  { group: '基础块', label: '分割线', desc: '水平分隔', icon: '—', kw: 'fengexian hr', snippet: '\n---\n' },
+  { group: '技术内容', label: '数学公式', desc: '块级 LaTeX', icon: '∑', kw: 'gongshi math latex', snippet: '\n$$\nE = mc^2\n$$\n', placeholder: 'E = mc^2' },
+  { group: '技术内容', label: 'Mermaid 图', desc: '流程 / 时序图', icon: '⇢', kw: 'mermaid liuchengtu flowchart', snippet: '\n```mermaid\ngraph TD\n  A --> B\n```\n', placeholder: 'A' },
+  { group: '技术内容', label: '提示块', desc: 'NOTE / TIP 提示', icon: '!', kw: 'tishikuai callout', snippet: '\n> [!NOTE]\n> 提示内容\n', placeholder: '提示内容' },
+  { group: '技术内容', label: '脚注', desc: '正文上标 + 文末参考', icon: '¹', kw: 'jiaozhu footnote', snippet: '文字[^1]\n\n[^1]: 脚注内容', placeholder: '脚注内容' },
+  { group: '插入', label: '图片', desc: '本地图片引用', icon: '▣', kw: 'tupian image', snippet: '![图片说明](assets/image.png)', placeholder: '图片说明' },
+  { group: '插入', label: '链接', desc: '外部链接', icon: '@', kw: 'lianjie link', snippet: '[链接文字](https://)', placeholder: 'https://' },
+  { group: '插入', label: '双链', desc: '选择工作区内的文档', icon: '[[', kw: 'shuanglian wiki backlink', snippet: '' },
+  { group: '插入', label: '目录', desc: '按标题生成 TOC', icon: '☰', kw: 'mulu toc', snippet: '\n- [标题](#标题)\n', placeholder: '标题' },
+  { group: '插入', label: '今天的日期', desc: '插入当天日期', icon: '▤', kw: 'riqi date', snippet: '' }
+]
+
+type FloatKind = 'slash' | 'link'
+
+interface FloatState {
+  kind: FloatKind
+  x: number
+  y: number
+  query: string
+  index: number
+  /** 触发串在文档里的起点（'/' 或第一个 '['） */
+  from: number
+}
+
+const float = ref<FloatState | null>(null)
+
+/** 斜杠项按分组拍平，showGroup 决定这一行要不要画分组标题 */
+const slashRows = computed(() => {
+  const q = (float.value?.query ?? '').trim().toLowerCase()
+  const items = SLASH_ITEMS.filter(
+    (it) => !q || `${it.label} ${it.desc} ${it.kw}`.toLowerCase().includes(q)
+  )
+  let last = ''
+  return items.map((it) => {
+    const showGroup = it.group !== last
+    last = it.group
+    return { ...it, showGroup }
+  })
+})
+
+const linkRows = computed(() => {
+  const q = (float.value?.query ?? '').trim().toLowerCase()
+  return noteLinks()
+    .filter((n) => !q || n.title.toLowerCase().includes(q))
+    .slice(0, 30)
+})
+
+function floatCount(): number {
+  if (!float.value) return 0
+  return float.value.kind === 'slash' ? slashRows.value.length : linkRows.value.length
+}
+
+/** 打开 / 更新浮层；同一个触发源保持位置不动，避免每次输入都跳 */
+function openFloat(kind: FloatKind, from: number, query: string, pos: number): void {
+  const prev = float.value
+  if (prev && prev.kind === kind) {
+    float.value = { ...prev, from, query, index: 0 }
+    return
+  }
+  const coords = view?.coordsAtPos(pos)
+  const width = kind === 'slash' ? 344 : 286
+  const height = kind === 'slash' ? 372 : 300
+  const x = Math.max(8, Math.min(coords?.left ?? 160, window.innerWidth - width - 12))
+  const y = Math.max(8, Math.min((coords?.bottom ?? 160) + 4, window.innerHeight - height - 12))
+  float.value = { kind, x, y, query, index: 0, from }
+}
+
+/** 光标附近的文本决定要不要开浮层；选区不为空时一律收起 */
+function syncFloat(state: EditorState): void {
+  const sel = state.selection.main
+  if (sel.from !== sel.to) {
+    if (float.value) float.value = null
+    return
+  }
+  const pos = sel.head
+  const before = state.sliceDoc(state.doc.lineAt(pos).from, pos)
+
+  const link = /\[\[([^\]\n]*)$/.exec(before)
+  if (link) {
+    openFloat('link', pos - link[1].length - 2, link[1], pos)
+    return
+  }
+  const slash = /(?:^|\s)\/([\p{L}\p{N}]*)$/u.exec(before)
+  if (slash) {
+    openFloat('slash', pos - slash[1].length - 1, slash[1], pos)
+    return
+  }
+  if (float.value) float.value = null
+}
+
+/** 键盘移动选中项后把它滚进可视区，列表比浮层高时也能看到 */
+function scrollFloatSelection(): void {
+  void nextTick(() => {
+    const el = document.querySelector('.float-menu .fm-item.sel')
+    if (el instanceof HTMLElement) el.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+function moveFloat(step: number): boolean {
+  if (!float.value) return false
+  const total = floatCount()
+  if (!total) return false
+  float.value = { ...float.value, index: (float.value.index + step + total) % total }
+  scrollFloatSelection()
+  return true
+}
+
+/** 把 [触发串起点, 光标] 换成片段，并把光标/选区落到占位文字上 */
+function applySlash(item: MenuItem): void {
+  if (!view || !float.value) return
+  const from = float.value.from
+  const to = view.state.selection.main.head
+  float.value = null
+  if (item.label === '双链') {
+    // 双链没有固定片段：清掉刚输入的 /双链，直接转成文档选择
+    view.dispatch({
+      changes: { from, to, insert: '[[' },
+      selection: EditorSelection.cursor(from + 2),
+      scrollIntoView: true
+    })
+    view.focus()
+    return
+  }
+  if (item.label === '今天的日期') {
+    const date = new Date().toISOString().slice(0, 10)
+    view.dispatch({
+      changes: { from, to, insert: date },
+      selection: EditorSelection.cursor(from + date.length),
+      scrollIntoView: true
+    })
+    view.focus()
+    return
+  }
+
+  const snippet = item.snippet
+  const ph = item.placeholder ?? ''
+  const at = ph ? snippet.indexOf(ph) : -1
+  const anchor = at >= 0 ? from + at : from + snippet.length
+  const head = at >= 0 ? from + at + ph.length : anchor
+  view.dispatch({
+    changes: { from, to, insert: snippet },
+    selection: EditorSelection.range(anchor, head),
+    scrollIntoView: true
+  })
+  view.focus()
+}
+
+/**
+ * 插入双链。存进文件的是最普通的 Markdown 链接 `[标题](相对路径.md)`，
+ * 不用 `[[...]]` 私有语法，换任何编辑器都能读。
+ */
+function applyLink(link: NoteLink): void {
+  if (!view || !float.value) return
+  const from = float.value.from
+  const to = view.state.selection.main.head
+  const href = relativeLink(props.relPath, link.relPath)
+  const insert = `[${link.title}](${href})`
+  float.value = null
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: EditorSelection.cursor(from + insert.length),
+    scrollIntoView: true
+  })
+  view.focus()
+}
+
+function chooseFloat(): boolean {
+  if (!float.value) return false
+  // 没有匹配项就把浮层收掉，让回车恢复成换行
+  if (!floatCount()) {
+    closeFloat()
+    return false
+  }
+  if (float.value.kind === 'slash') {
+    const item = slashRows.value[float.value.index]
+    if (item) applySlash(item)
+    return true
+  }
+  const link = linkRows.value[float.value.index]
+  if (link) applyLink(link)
+  return true
+}
+
+function closeFloat(): void {
+  if (float.value) float.value = null
 }
 
 /** 分屏预览前先去掉 frontmatter，并把笔记语法转成可视元素 */
@@ -641,7 +877,6 @@ function createState(relPath: string): EditorState {
       EditorView.lineWrapping,
       editorTheme,
       fontCompartment.of(fontTheme(props.mode)),
-      autocompletion({ override: [wikiLinkSource] }),
       previewCompartment.of(previewExtensions(props.mode)),
       // 搜索状态与高亮：面板换成隐藏空壳，真正的界面是 .findbar
       search({
@@ -651,9 +886,23 @@ function createState(relPath: string): EditorState {
           return { dom, top: true }
         }
       }),
-      // Ctrl+F 交给我们：CM 默认会打开它自带的面板
+      // 浮层打开时先吃掉方向键/回车，避免同时移动光标；Ctrl+F 交给我们自己
       Prec.highest(
         keymap.of([
+          { key: 'ArrowDown', run: () => moveFloat(1) },
+          { key: 'ArrowUp', run: () => moveFloat(-1) },
+          { key: 'Enter', run: () => chooseFloat() },
+          { key: 'Tab', run: () => chooseFloat() },
+          {
+            key: 'Escape',
+            run: () => {
+              if (!float.value) return false
+              closeFloat()
+              return true
+            }
+          },
+          // 兜底：Ctrl+F 在 basicSetup 里也绑了 CM 自带的搜索面板，
+          // 这里用最高优先级抢过来，统一走 .findbar（键位改成别的也不至于露出旧面板）
           {
             key: 'Mod-f',
             run: () => {
@@ -667,6 +916,8 @@ function createState(relPath: string): EditorState {
       linkClick,
       EditorView.updateListener.of((update) => {
         if (!update.docChanged && !update.selectionSet) return
+        // 斜杠菜单 / 双链选择器跟着光标位置走
+        if (update.docChanged || update.selectionSet) syncFloat(update.state)
         // 每次改动/移动光标都缓存状态，切标签时原样恢复
         editorStates.set(props.relPath, update.state)
         // 顺便记下"光标停在哪个字符"，退出时写进会话快照
@@ -685,13 +936,42 @@ function createState(relPath: string): EditorState {
   })
 }
 
+/* ------------------------------------------------------------------
+   编辑器快捷键
+   scope 是 editor：只有焦点在正文里才响应，所以 Ctrl+B 在正文是加粗、
+   在别处是收起侧栏，两者可以共用同一个键。
+   ------------------------------------------------------------------ */
+function applyWrap(before: string, after: string): boolean {
+  if (!view) return false
+  wrapSelection(view, before, after)
+  return true
+}
+
+useKeyCommand('editor.bold', () => applyWrap('**', '**'))
+useKeyCommand('editor.italic', () => applyWrap('*', '*'))
+useKeyCommand('editor.strike', () => applyWrap('~~', '~~'))
+useKeyCommand('editor.code', () => applyWrap('`', '`'))
+useKeyCommand('editor.link', () => applyWrap('[', '](https://)'))
+
+useKeyCommand('editor.find', () => {
+  if (!view) return false
+  openFind()
+  return true
+})
+
+useKeyCommand('editor.replace', () => {
+  if (!view) return false
+  openFind(true)
+  return true
+})
+
 onMounted(() => {
   const cached = editorStates.get(props.relPath)
   view = new EditorView({
     parent: host.value as HTMLElement,
     state: cached ?? createState(props.relPath)
   })
-  document.addEventListener('mousedown', closeDocMenu)
+  document.addEventListener('mousedown', onOutsidePointerDown)
   document.addEventListener('keydown', onDocMenuKeydown)
   view.scrollDOM.addEventListener('scroll', syncScroll, { passive: true })
   view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
@@ -705,7 +985,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (renderTimer) clearTimeout(renderTimer)
-  document.removeEventListener('mousedown', closeDocMenu)
+  document.removeEventListener('mousedown', onOutsidePointerDown)
   document.removeEventListener('keydown', onDocMenuKeydown)
   if (view) {
     view.scrollDOM.removeEventListener('scroll', syncScroll)
@@ -721,8 +1001,9 @@ watch(
   () => props.relPath,
   (next, prev) => {
     if (!view) return
-    // 换了笔记，上一轮的查找词和高亮都没意义了，先收起查找条
+    // 换了笔记，上一轮的查找词和高亮都没意义了，先收起查找条与浮层
     closeFind()
+    closeFloat()
     if (prev) editorStates.set(prev, view.state)
     const cached = editorStates.get(next)
     view.setState(cached ?? createState(next))
@@ -825,8 +1106,11 @@ function refreshHits(state: EditorState | null = view?.state ?? null): void {
   hitIndex.value = total ? index || next || 1 : 0
 }
 
-/** 打开查找条：带出当前选中的单行文字，并把焦点收到输入框 */
-function openFind(): void {
+/**
+ * 打开查找条：带出当前选中的单行文字，并把焦点收到输入框。
+ * focusReplace 为 true 时（Ctrl+H）直接把焦点落到替换框。
+ */
+function openFind(focusReplace = false): void {
   findOpen.value = true
   if (view) {
     const { from, to } = view.state.selection.main
@@ -838,6 +1122,10 @@ function openFind(): void {
     syncQuery()
   }
   void nextTick(() => {
+    if (focusReplace) {
+      replaceInputEl.value?.focus()
+      return
+    }
     findInputEl.value?.focus()
     findInputEl.value?.select()
   })
@@ -904,6 +1192,7 @@ defineExpose({ focusLine, buildExportHtml, openFind })
       <button class="fb-btn" @click="stepFind(-1)">上一个</button>
       <button class="fb-btn" @click="stepFind(1)">下一个</button>
       <input
+        ref="replaceInputEl"
         v-model="replaceQuery"
         type="text"
         placeholder="替换为"
@@ -993,6 +1282,59 @@ defineExpose({ focusLine, buildExportHtml, openFind })
           >{{ item.label }}<span v-if="item.hk" class="dc-hk">{{ item.hk }}</span></div>
         </div>
       </div>
+      <div class="dc-sep" />
+      <div class="dc-item" @click="emit('open-history')">历史版本<span class="dc-hk">快照</span></div>
+    </div>
+
+    <!-- 斜杠命令 / 双链选择器：共用一个浮层 -->
+    <div
+      v-if="float"
+      class="float-menu"
+      :class="float.kind"
+      :style="{ left: `${float.x}px`, top: `${float.y}px` }"
+      @mousedown.stop
+      @click.stop
+      @contextmenu.prevent
+    >
+      <template v-if="float.kind === 'slash'">
+        <div class="fm-list">
+          <div v-if="!slashRows.length" class="fm-empty">没有匹配的插入项</div>
+          <template v-for="(row, i) in slashRows" :key="`${row.group}-${row.label}`">
+            <div v-if="row.showGroup" class="fm-group">{{ row.group }}</div>
+            <div
+              class="fm-item"
+              :class="{ sel: i === float.index }"
+              @mouseenter="float.index = i"
+              @mousedown.prevent
+              @click="applySlash(row)"
+            >
+              <span class="fm-ic">{{ row.icon }}</span>
+              <span class="fm-tx"><b>{{ row.label }}</b><small>{{ row.desc }}</small></span>
+            </div>
+          </template>
+        </div>
+        <div class="fm-foot"><span>↑↓ 选择 · ↵ 插入</span><span class="sp" /><span>Esc 关闭</span></div>
+      </template>
+
+      <template v-else>
+        <div class="fm-list">
+          <div class="fm-group">选择文档</div>
+          <div v-if="!linkRows.length" class="fm-empty">没有匹配的文档</div>
+          <div
+            v-for="(link, i) in linkRows"
+            :key="link.relPath"
+            class="fm-item"
+            :class="{ sel: i === float.index }"
+            @mouseenter="float.index = i"
+            @mousedown.prevent
+            @click="applyLink(link)"
+          >
+            <span class="fm-ic">[[</span>
+            <span class="fm-tx"><b>{{ link.title }}</b><small>{{ link.dir || '根目录' }}</small></span>
+          </div>
+        </div>
+        <div class="fm-foot"><span>↑↓ 选择 · ↵ 插入链接</span><span class="sp" /><span>Esc 关闭</span></div>
+      </template>
     </div>
   </div>
 </template>
@@ -1192,6 +1534,77 @@ defineExpose({ focusLine, buildExportHtml, openFind })
   margin: 4px 5px;
   background: var(--line-soft);
 }
+
+/* 斜杠命令 / 双链选择器浮层 */
+.float-menu {
+  position: fixed;
+  z-index: 330;
+  width: 344px;
+  max-height: 372px;
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: 0 16px 40px rgba(10, 15, 22, .16), 0 2px 8px rgba(10, 15, 22, .06);
+  user-select: none;
+}
+.float-menu.link { width: 286px; max-height: 300px; }
+.float-menu .fm-list { flex: 1; min-height: 0; overflow-y: auto; }
+.float-menu .fm-group {
+  padding: 7px 8px 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: .08em;
+  color: var(--ink-4);
+}
+.float-menu .fm-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.float-menu .fm-item.sel { background: var(--hover); }
+.float-menu .fm-ic {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-2);
+  background: var(--paper);
+}
+.float-menu .fm-tx { min-width: 0; display: flex; flex-direction: column; }
+.float-menu .fm-tx b { font-size: 12.5px; font-weight: 500; color: var(--ink); }
+.float-menu .fm-tx small {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.float-menu .fm-empty { padding: 20px; text-align: center; font-size: 12px; color: var(--ink-3); }
+.float-menu .fm-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--line-soft);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-4);
+}
+.float-menu .fm-foot .sp { margin-left: auto; }
 
 .md-preview {
   width: 50%;

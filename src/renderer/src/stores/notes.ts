@@ -26,6 +26,10 @@ export interface OutlineItem {
 interface DocEntry {
   text: string
   savedText: string
+  /** 源文件是否带 BOM，写回时还原 */
+  bom: boolean
+  /** 写回用的换行符 */
+  eol: 'lf' | 'crlf'
 }
 
 export const notes = reactive({
@@ -46,6 +50,8 @@ export const notes = reactive({
   contentVersion: 0,
   /** 上一次成功保存的最小 diff 统计 */
   lastSave: null as SaveStats | null,
+  /** 当前笔记的编码与换行，状态栏展示并决定写回格式 */
+  encoding: { bom: false, eol: 'lf' as 'lf' | 'crlf' },
   /**
    * 别的页面要求打开的笔记（工作台点"最近笔记"走这里）。
    * 笔记页读到后自行打开并清空，避免跨页面传函数。
@@ -95,6 +101,27 @@ export function parentOf(relPath: string): string {
 
 export function getText(relPath: string): string {
   return docs.get(relPath)?.text ?? ''
+}
+
+/** 把某篇笔记的编码同步到状态栏（打开 / 切标签时调用） */
+export function syncEncoding(relPath: string): void {
+  const doc = docs.get(relPath)
+  if (!doc) return
+  notes.encoding = { bom: doc.bom, eol: doc.eol }
+}
+
+/** 状态栏改编码：内容没变也要按新格式重写一次，否则只是界面变了 */
+export async function setEncoding(patch: {
+  bom?: boolean
+  eol?: 'lf' | 'crlf'
+}): Promise<void> {
+  if (!notes.active) return
+  const doc = docs.get(notes.active)
+  if (!doc) return
+  doc.bom = patch.bom ?? doc.bom
+  doc.eol = patch.eol ?? doc.eol
+  notes.encoding = { bom: doc.bom, eol: doc.eol }
+  await saveNow(notes.active, true)
 }
 
 /** 在工作区树里找节点 */
@@ -180,6 +207,7 @@ export async function openNote(relPath: string): Promise<void> {
   if (existing) {
     notes.active = relPath
     notes.outline = parseOutline(getText(relPath))
+    syncEncoding(relPath)
     return
   }
 
@@ -192,11 +220,17 @@ export async function openNote(relPath: string): Promise<void> {
       return
     }
 
-    docs.set(relPath, { text: res.doc.content, savedText: res.doc.content })
+    docs.set(relPath, {
+      text: res.doc.content,
+      savedText: res.doc.content,
+      bom: res.doc.bom === true,
+      eol: res.doc.eol === 'crlf' ? 'crlf' : 'lf'
+    })
     notes.tabs.push({ relPath, title: titleOf(relPath), dirty: false, kind: 'note' })
     notes.active = relPath
     notes.outline = parseOutline(res.doc.content)
     notes.saveState = 'saved'
+    syncEncoding(relPath)
 
     // 草稿与磁盘不同才提示恢复，避免每次打开都弹一次
     const draft = readDraft(relPath)
@@ -215,6 +249,7 @@ export function setActive(relPath: string): void {
   notes.active = relPath
   notes.selected = relPath
   notes.outline = parseOutline(getText(relPath))
+  syncEncoding(relPath)
 }
 
 /** 当前标签是笔记还是只读文件（界面据此决定显示编辑器还是文件查看器） */
@@ -267,6 +302,7 @@ export async function restoreTabs(tabs: SessionTab[], active: string | null): Pr
   notes.selected = active
   notes.outline = hit.kind === 'note' ? parseOutline(getText(active)) : []
   notes.saveState = 'saved'
+  syncEncoding(active)
   return true
 }
 
@@ -400,15 +436,18 @@ function scheduleSave(relPath: string): void {
   )
 }
 
-/** 立即落盘；保存过程中又有输入的话保持脏状态 */
-export async function saveNow(relPath: string): Promise<void> {
+/**
+ * 立即落盘；保存过程中又有输入的话保持脏状态。
+ * force=true 用于只改了编码/换行的情况：内容没变也要重写一次。
+ */
+export async function saveNow(relPath: string, force = false): Promise<void> {
   const pending = saveTimers.get(relPath)
   if (pending) {
     clearTimeout(pending)
     saveTimers.delete(relPath)
   }
   const doc = docs.get(relPath)
-  if (!doc || doc.text === doc.savedText) {
+  if (!doc || (!force && doc.text === doc.savedText)) {
     const tab = notes.tabs.find((t) => t.relPath === relPath)
     if (tab) tab.dirty = false
     notes.saveState = 'saved'
@@ -417,7 +456,7 @@ export async function saveNow(relPath: string): Promise<void> {
 
   notes.saveState = 'saving'
   const snapshot = doc.text
-  const res = await window.orbit.notes.write(relPath, snapshot)
+  const res = await window.orbit.notes.write(relPath, snapshot, { bom: doc.bom, eol: doc.eol })
   if (!res.ok) {
     notes.error = res.error || '保存失败'
     notes.saveState = 'dirty'
@@ -531,6 +570,7 @@ export function resetNotes(): void {
   notes.error = ''
   notes.saveState = 'saved'
   notes.lastSave = null
+  notes.encoding = { bom: false, eol: 'lf' }
   notes.contentVersion += 1
   // 上一个工作区的光标与待恢复位置都作废，否则会串到新工作区的同名笔记上
   notes.pendingCursor = null

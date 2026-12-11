@@ -14,7 +14,7 @@ const PANES: SettingsPane[] = [
   { group: '应用', key: 'general', label: '通用', title: '通用',
     desc: '启动行为、主题与默认工作区位置。' },
   { group: '应用', key: 'shortcuts', label: '快捷键', title: '快捷键',
-    desc: '常用操作的按键；改完立即保存，下次启动生效。' },
+    desc: '常用操作的按键，点一下就能改，改完立即生效。' },
   { group: '应用', key: 'window', label: '窗口与小窗', title: '窗口与小窗',
     desc: '透明度和置顶层级影响桌面上的置顶小窗。' },
   { group: '应用', key: 'external', label: 'AI 与外部工具', title: 'AI 与外部工具',
@@ -53,11 +53,22 @@ import {
   DEFAULT_KEYBINDINGS,
   KEYBINDING_ACTIONS,
   KEYBINDING_META,
-  KEY_MODIFIERS,
+  KEY_GROUP_LABEL,
+  KEY_GROUP_ORDER,
+  findConflict,
   formatKeys,
-  type KeybindingAction,
-  type Keybindings
+  hasRealKey,
+  isBindingChanged,
+  keyNameFromEventKey,
+  type KeybindingAction
 } from '../../../shared/keybindings'
+import {
+  blockKeymap,
+  keymap,
+  resetAllBindings,
+  resetBinding,
+  setBinding
+} from '../composables/useKeymap'
 import { setAutosaveDelay, workspace } from '../composables/useWorkspace'
 import Select from '../components/Select.vue'
 
@@ -83,6 +94,8 @@ const settings = ref<AppSettings>({
 })
 
 let offChanged: (() => void) | null = null
+/** 设置页自己吃键盘：打开期间把全局快捷键挂起，录制时也不会误触发别的动作 */
+let releaseKeys: (() => void) | null = null
 
 onMounted(async () => {
   settings.value = await window.orbit.settings.get()
@@ -91,20 +104,25 @@ onMounted(async () => {
   })
   // 启动时把已保存的主题应用到 DOM
   applyTheme(settings.value.theme)
-  document.addEventListener('keydown', onRecordKeydown)
+  releaseKeys = blockKeymap()
+  // 捕获阶段：录制要抢在输入框、面板自己的 keydown 之前
+  window.addEventListener('keydown', onRecordKeydown, true)
   document.addEventListener('keydown', onSettingsKeydown)
 })
 
 onUnmounted(() => {
   offChanged?.()
-  document.removeEventListener('keydown', onRecordKeydown)
+  releaseKeys?.()
+  releaseKeys = null
+  window.removeEventListener('keydown', onRecordKeydown, true)
   document.removeEventListener('keydown', onSettingsKeydown)
   window.clearTimeout(toastTimer)
+  window.clearTimeout(kbResetTimer)
 })
 
-/** Esc 关设置；快捷键弹窗正在用时交给它自己处理 */
+/** Esc 关设置；正在录制快捷键时交给录制流程自己取消 */
 function onSettingsKeydown(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || recording.value || showKeybindings.value) return
+  if (e.key !== 'Escape' || kbRecording.value) return
   closeSettings()
 }
 
@@ -169,21 +187,17 @@ const toggles = ref({
 })
 
 /* ------------------------------------------------------------------
-   快捷键：设置页只读展示 + 编辑弹窗 + 录制弹窗
-   与 ui.html 设置页保持一致；改动落到应用级 settings.json
+   快捷键
+   一行一条命令，点右侧键帽就地录制：按下组合即保存，Backspace 清除，
+   Esc 取消。键位真源在 composables/useKeymap，改完立刻生效。
    ------------------------------------------------------------------ */
-const keyRows = computed(() =>
-  KEYBINDING_ACTIONS.map((action) => ({
-    action,
-    ...KEYBINDING_META[action],
-    keys: settings.value.keybindings?.[action] ?? DEFAULT_KEYBINDINGS[action],
-  }))
-)
-
-const showKeybindings = ref(false)
-const recording = ref<KeybindingAction | null>(null)
-const recordedKeys = ref<string[]>([])
-const recordError = ref('')
+const kbQuery = ref('')
+const kbRecording = ref<KeybindingAction | null>(null)
+const kbDraft = ref<string[]>([])
+const kbError = ref('')
+/** 「全部重置」点一次先变成确认，3 秒内再点才真的重置 */
+const kbResetArmed = ref(false)
+let kbResetTimer = 0
 
 const toastText = ref('')
 let toastTimer = 0
@@ -194,53 +208,62 @@ function showToast(message: string) {
   toastTimer = window.setTimeout(() => (toastText.value = ''), 2400)
 }
 
-function openKeybindings() {
-  showKeybindings.value = true
+/** 按分组整理后的行；搜索时按名称、说明、键位一起匹配 */
+const kbGroups = computed(() => {
+  const q = kbQuery.value.trim().toLowerCase()
+  const rows = KEYBINDING_ACTIONS.map((action) => ({
+    action,
+    meta: KEYBINDING_META[action],
+    keys: keymap.bindings[action] ?? []
+  })).filter((row) => {
+    if (!q) return true
+    const hay = [
+      row.meta.name,
+      row.meta.desc ?? '',
+      KEY_GROUP_LABEL[row.meta.group],
+      formatKeys(row.keys)
+    ]
+      .join(' ')
+      .toLowerCase()
+    return hay.includes(q)
+  })
+
+  return KEY_GROUP_ORDER.map((group) => ({
+    key: group,
+    label: KEY_GROUP_LABEL[group],
+    rows: rows.filter((row) => row.meta.group === group)
+  })).filter((group) => group.rows.length > 0)
+})
+
+function beginRecord(action: KeybindingAction) {
+  if (KEYBINDING_META[action].fixed) return
+  kbRecording.value = action
+  kbDraft.value = []
+  kbError.value = ''
 }
 
-function startRecord(action: KeybindingAction) {
-  recording.value = action
-  recordedKeys.value = []
-  recordError.value = ''
-  showKeybindings.value = false
+function cancelRecord() {
+  kbRecording.value = null
+  kbDraft.value = []
+  kbError.value = ''
 }
 
-/** 取消 / ✕ / Esc 都回到快捷键列表 */
-function closeRecord() {
-  recording.value = null
-  recordedKeys.value = []
-  recordError.value = ''
-  showKeybindings.value = true
-}
-
-/** 录制中的组合键是否可用：得有非修饰键，且不能和别的动作撞 */
-const canConfirm = computed(
-  () => recordedKeys.value.length > 0 && !recordError.value
-)
-
-/** 把 KeyboardEvent 转成界面上显示的键名，与 ui.html 的 getKeyName 一致 */
-function friendlyKey(e: KeyboardEvent): string {
-  const keyMap: Record<string, string> = {
-    ' ': 'Space',
-    Escape: 'Esc',
-    ArrowUp: 'Up',
-    ArrowDown: 'Down',
-    ArrowLeft: 'Left',
-    ArrowRight: 'Right',
-  }
-  const key = e.key
-  if (/^F\d{1,2}$/.test(key)) return key
-  if (keyMap[key]) return keyMap[key]
-  if (key.length === 1) return key.toUpperCase()
-  return key
-}
-
-function onRecordKeydown(e: KeyboardEvent) {
-  if (!recording.value) return
+/** 录制：按下即保存，不需要再点确认 */
+async function onRecordKeydown(e: KeyboardEvent) {
+  const action = kbRecording.value
+  if (!action) return
   e.preventDefault()
   e.stopPropagation()
+
   if (e.key === 'Escape') {
-    closeRecord()
+    cancelRecord()
+    return
+  }
+  // Backspace / Delete 清除绑定，行内留一个「—」
+  if (e.key === 'Backspace' || e.key === 'Delete') {
+    await setBinding(action, [])
+    cancelRecord()
+    showToast('已清除快捷键')
     return
   }
 
@@ -249,39 +272,53 @@ function onRecordKeydown(e: KeyboardEvent) {
   if (e.shiftKey) keys.push('Shift')
   if (e.altKey) keys.push('Alt')
   if (e.metaKey) keys.push('Cmd')
-  const key = friendlyKey(e)
-  if (key && !['Control', 'Shift', 'Alt', 'Meta'].includes(key)) keys.push(key)
-  recordedKeys.value = keys
+  const key = keyNameFromEventKey(e.key)
+  if (key) keys.push(key)
+  kbDraft.value = keys
 
-  if (!keys.some((k) => !KEY_MODIFIERS.includes(k))) {
-    recordError.value = '请按下一个包含字母、数字或功能键的组合'
+  if (!hasRealKey(keys)) {
+    kbError.value = '还要再按一个字母、数字或功能键'
     return
   }
 
-  const combo = formatKeys(keys)
-  const conflict = KEYBINDING_ACTIONS.find(
-    (action) =>
-      action !== recording.value &&
-      formatKeys(settings.value.keybindings?.[action] ?? DEFAULT_KEYBINDINGS[action]) === combo
-  )
-  recordError.value = conflict ? `与「${KEYBINDING_META[conflict].name}」冲突，请换一个` : ''
-}
-
-async function confirmRecord() {
-  if (!recording.value || !canConfirm.value) return
-  const combo = formatKeys(recordedKeys.value)
-  const next: Keybindings = {
-    ...settings.value.keybindings,
-    [recording.value]: [...recordedKeys.value],
+  const conflict = findConflict(keymap.bindings, keys, KEYBINDING_META[action].scope, action)
+  if (conflict) {
+    kbError.value = `与「${KEYBINDING_META[conflict].name}」冲突，请换一个`
+    return
   }
-  await save({ keybindings: next })
-  showToast(`已保存快捷键：${combo}`)
-  closeRecord()
+
+  try {
+    await setBinding(action, keys)
+  } catch (err) {
+    console.warn('保存快捷键失败', err)
+    kbError.value = '保存失败，请重试'
+    return
+  }
+  cancelRecord()
+  showToast(`已保存：${formatKeys(keys)}`)
 }
 
-async function resetKeybindings() {
-  await save({ keybindings: { ...DEFAULT_KEYBINDINGS } })
-  showToast('快捷键已恢复默认')
+async function resetRow(action: KeybindingAction) {
+  await resetBinding(action)
+  showToast(`「${KEYBINDING_META[action].name}」已恢复默认`)
+}
+
+async function resetAll() {
+  if (!kbResetArmed.value) {
+    kbResetArmed.value = true
+    window.clearTimeout(kbResetTimer)
+    kbResetTimer = window.setTimeout(() => (kbResetArmed.value = false), 3000)
+    return
+  }
+  window.clearTimeout(kbResetTimer)
+  kbResetArmed.value = false
+  await resetAllBindings()
+  showToast('全部快捷键已恢复默认')
+}
+
+/** 行尾的「恢复默认」小按钮：没改过时占位隐藏，避免键帽左右跳动 */
+function rowChanged(action: KeybindingAction): boolean {
+  return isBindingChanged(keymap.bindings, action)
 }
 
 /** 文件与数据：搜索索引可从工作区文件完全重建 */
@@ -325,7 +362,7 @@ async function rebuildIndex() {
           <button class="settings-close" aria-label="关闭设置" @click="closeSettings">✕</button>
         </div>
 
-        <div ref="contentEl" class="settings-content">
+        <div ref="contentEl" class="settings-content" :class="{ 'kb-content': activePane === 'shortcuts' }">
     <!-- 通用 -->
     <section v-if="activePane === 'general'" class="settings-pane">
     <div class="st-sec">
@@ -400,22 +437,79 @@ async function rebuildIndex() {
     </section>
 
     <!-- 快捷键 -->
-    <section v-if="activePane === 'shortcuts'" class="settings-pane">
-    <div class="st-sec">
-      <h2>快捷键</h2>
-      <div v-for="row in keyRows" :key="row.action" class="krow">
-        <span class="kn">{{ row.name }}<span class="ksub">{{ row.desc }}</span></span>
-        <span class="kbd"><i v-for="key in row.keys" :key="key">{{ key }}</i></span>
+    <section v-if="activePane === 'shortcuts'" class="settings-pane kb-pane">
+      <div class="kb-toolbar">
+        <label class="kb-search">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.4" stroke="currentColor" stroke-width="1.3" />
+            <path d="M10.4 10.4L13.4 13.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+          </svg>
+          <input v-model="kbQuery" type="text" placeholder="筛选命令" spellcheck="false" />
+          <button v-if="kbQuery" class="kb-search-x" aria-label="清空筛选" @click="kbQuery = ''">✕</button>
+        </label>
+        <button
+          class="sbtn"
+          :class="{ 'kb-armed': kbResetArmed }"
+          @click="resetAll"
+        >{{ kbResetArmed ? '确认全部重置' : '全部重置' }}</button>
       </div>
-      <div class="krow">
-        <span class="kn">自定义快捷键<span class="ksub">修改后立即保存，下次启动生效</span></span>
-        <div class="kedit">
-          <button class="sbtn" @click="openKeybindings">编辑</button>
-          <button class="sbtn" @click="resetKeybindings">恢复默认</button>
-        </div>
-      </div>
-    </div>
 
+      <p class="kb-tip" :class="{ err: !!kbError }">
+        {{ kbError || '点击快捷键即可修改。按 Backspace 清除，按 Esc 取消。' }}
+      </p>
+
+      <div class="kb-groups">
+        <div v-for="group in kbGroups" :key="group.key" class="kb-group">
+          <div class="kb-group-title">{{ group.label }}</div>
+
+          <div
+            v-for="row in group.rows"
+            :key="row.action"
+            class="kb-item"
+            :class="{ on: kbRecording === row.action }"
+          >
+            <div class="kb-item-text">
+              <span class="kb-item-name">{{ row.meta.name }}</span>
+              <span v-if="row.meta.desc" class="kb-item-desc">{{ row.meta.desc }}</span>
+            </div>
+
+            <button
+              class="kb-key"
+              :class="{
+                recording: kbRecording === row.action,
+                empty: !row.keys.length,
+                fixed: row.meta.fixed
+              }"
+              :disabled="row.meta.fixed"
+              :title="row.meta.fixed ? '鼠标组合，不可修改' : '点击修改'"
+              @click="beginRecord(row.action)"
+            >
+              <template v-if="kbRecording === row.action">
+                <span v-if="kbDraft.length" class="kb-draft">
+                  <i v-for="k in kbDraft" :key="k">{{ k }}</i>
+                </span>
+                <span v-else class="kb-ask">请按下按键…</span>
+              </template>
+              <template v-else-if="row.keys.length">
+                <i v-for="k in row.keys" :key="k">{{ k }}</i>
+              </template>
+              <template v-else>—</template>
+            </button>
+
+            <button
+              v-if="!row.meta.fixed"
+              class="kb-undo"
+              :class="{ hidden: !rowChanged(row.action) }"
+              title="恢复默认"
+              aria-label="恢复默认"
+              @click="resetRow(row.action)"
+            >↺</button>
+            <span v-else class="kb-undo hidden" />
+          </div>
+        </div>
+
+        <p v-if="!kbGroups.length" class="kb-empty">没有匹配的命令，换个词试试。</p>
+      </div>
     </section>
 
     <!-- 窗口与小窗 -->
@@ -657,65 +751,8 @@ async function rebuildIndex() {
     </div>
   </div>
 
-  <!-- 快捷键编辑弹窗：Teleport 到 .app，避免被设置页滚动容器裁切 -->
+  <!-- 轻量提示：挂在 .app 上，避免被设置页滚动容器裁切 -->
   <Teleport to=".app">
-    <div v-if="showKeybindings" class="kb-modal" @click.self="showKeybindings = false">
-      <div class="kb-box">
-        <div class="kb-head">
-          <h3>自定义快捷键</h3>
-          <button class="mx" aria-label="关闭" @click="showKeybindings = false">✕</button>
-        </div>
-        <div class="kb-body">
-          <div class="kb-list">
-            <div v-for="row in keyRows" :key="row.action" class="kb-row">
-              <div class="kb-name">
-                {{ row.name }}
-                <div class="ksub">{{ row.desc }}</div>
-              </div>
-              <span class="kb-current kbd"><i v-for="key in row.keys" :key="key">{{ key }}</i></span>
-              <button class="sbtn" @click="startRecord(row.action)">修改</button>
-            </div>
-          </div>
-          <div class="mhint">
-            修改后立即保存，下次启动生效。<code>Esc</code> 可取消录制。
-          </div>
-        </div>
-        <div class="kb-foot">
-          <button class="sbtn" @click="resetKeybindings">恢复默认</button>
-          <button class="sbtn" @click="showKeybindings = false">关闭</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 录制弹窗：盖在列表弹窗上 -->
-    <div v-if="recording" class="kb-modal record">
-      <div class="kb-box small">
-        <div class="kb-head">
-          <h3>修改快捷键</h3>
-          <button class="mx" aria-label="关闭" @click="closeRecord">✕</button>
-        </div>
-        <div class="kb-body centered">
-          <p class="record-action">修改「{{ KEYBINDING_META[recording].name }}」的快捷键</p>
-          <div class="record-label">请按下新快捷键</div>
-          <div class="record-display">
-            <span v-if="recordedKeys.length" class="kbd">
-              <i v-for="key in recordedKeys" :key="key">{{ key }}</i>
-            </span>
-            <span v-else>—</span>
-          </div>
-          <div v-if="recordError" class="record-error">{{ recordError }}</div>
-          <p class="record-hint">
-            支持 Ctrl、Shift、Alt、Cmd 修饰键与字母、数字、F1-F12、特殊键。<br>
-            至少按下一个非修饰键；不能与已有快捷键冲突。
-          </p>
-        </div>
-        <div class="kb-foot">
-          <button class="sbtn" @click="closeRecord">取消</button>
-          <button class="sbtn dark" :disabled="!canConfirm" @click="confirmRecord">确认</button>
-        </div>
-      </div>
-    </div>
-
     <div v-if="toastText" class="toast-kb">{{ toastText }}</div>
   </Teleport>
 </template>
@@ -1094,48 +1131,171 @@ async function rebuildIndex() {
   text-align: right;
 }
 
-/* 快捷键表：直接铺在卡片里，不再套一层描边盒子 */
-.krow {
+/* ---------- 快捷键面板 ----------
+   结构参照「筛选 + 分组列表 + 右侧键帽」：一行一条命令，
+   点键帽就地录制，不再跳二级弹窗。配色仍只有黑白灰。 */
+.settings-content.kb-content {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+}
+.kb-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.kb-toolbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 13px 20px;
-  border-bottom: 1px solid var(--line-soft);
-  font-size: 13px;
-  color: var(--ink-2);
-  transition: background 0.14s;
+  gap: 10px;
+  padding: 18px 32px 0;
 }
-.krow:hover {
+.kb-search {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
   background: var(--hover);
+  color: var(--ink-4);
+  cursor: text;
+  transition: border-color 0.15s, background 0.15s;
 }
-.krow:last-child {
+.kb-search:focus-within {
+  background: var(--paper);
+  border-color: var(--ink-3);
+  color: var(--ink-2);
+}
+.kb-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.kb-search input::placeholder {
+  color: var(--ink-4);
+}
+.kb-search-x {
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-4);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.kb-search-x:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+.kb-armed {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+.kb-armed:hover {
+  color: #fff;
+  opacity: 0.85;
+}
+
+.kb-tip {
+  flex-shrink: 0;
+  padding: 9px 32px 10px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+.kb-tip.err {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.kb-groups {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 32px 44px;
+}
+.kb-group-title {
+  padding: 16px 0 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+.kb-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 10px;
+  margin: 0 -8px;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 7px;
+  transition: background 0.13s;
+}
+.kb-item:last-child {
   border-bottom: none;
 }
-.krow .kn {
+.kb-item:hover {
+  background: var(--hover);
+}
+.kb-item.on {
+  background: var(--hover);
+}
+.kb-item-text {
   flex: 1;
   min-width: 0;
 }
-.krow .ksub {
+.kb-item-name {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.5;
+}
+.kb-item-desc {
   display: block;
   font-size: 11px;
   color: var(--ink-3);
-  margin-top: 3px;
   line-height: 1.5;
+  margin-top: 2px;
 }
-.krow .kedit {
-  display: flex;
-  gap: 8px;
+
+/* 键帽：默认透明，悬停才浮出一个可点的底 */
+.kb-key {
   flex-shrink: 0;
-}
-.kbd {
+  min-width: 154px;
+  height: 30px;
+  padding: 0 6px;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   font-family: var(--font-mono);
   font-size: 11px;
-  white-space: nowrap;
-  flex-shrink: 0;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background 0.13s, border-color 0.13s;
 }
-.kbd i {
+.kb-key:hover {
+  background: var(--paper);
+  border-color: var(--line);
+}
+.kb-key i {
   font-style: normal;
   background: var(--hover);
   border: 1px solid var(--line);
@@ -1143,191 +1303,75 @@ async function rebuildIndex() {
   border-radius: 5px;
   padding: 3px 7px;
   color: var(--ink-2);
+  white-space: nowrap;
 }
-.kbd i + i::before {
+.kb-item:hover .kb-key i {
+  background: var(--paper);
+}
+.kb-key i + i::before {
   content: '+';
   color: var(--ink-4);
   margin: 0 6px;
 }
-.krow:hover .kbd i {
+.kb-key.empty {
+  color: var(--ink-4);
+}
+.kb-key.recording {
   background: var(--paper);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px var(--line-soft);
+}
+.kb-key.recording .kb-ask {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--ink);
+  padding-right: 4px;
+  animation: kb-blink 1.3s ease-in-out infinite;
+}
+@keyframes kb-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.kb-key.fixed {
+  cursor: default;
+  color: var(--ink-3);
+}
+.kb-key.fixed:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+/* 行尾「恢复默认」：没改过时只占位不显示，避免键帽左右跳 */
+.kb-undo {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-4);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.kb-undo:hover {
+  background: var(--line-soft);
+  color: var(--ink);
+}
+.kb-undo.hidden {
+  visibility: hidden;
+}
+.kb-empty {
+  padding: 28px 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-align: center;
 }
 
 .version {
   font-family: var(--font-mono);
   font-size: 12.5px;
   color: var(--ink-2);
-}
-
-/* ---------- 快捷键编辑 / 录制弹窗 ---------- */
-.kb-modal {
-  position: absolute;
-  inset: 0;
-  z-index: 300;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(10, 15, 22, 0.26);
-}
-.kb-modal.record {
-  z-index: 310;
-}
-.kb-box {
-  width: 640px;
-  max-width: 100%;
-  max-height: 100%;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: 0 24px 64px rgba(10, 15, 22, 0.22);
-}
-.kb-box.small {
-  width: 480px;
-}
-.kb-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 22px;
-  border-bottom: 1px solid var(--line-soft);
-  flex-shrink: 0;
-}
-.kb-head h3 {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink);
-}
-.mx {
-  margin-left: auto;
-  border: none;
-  background: transparent;
-  color: var(--ink-4);
-  cursor: pointer;
-  font-size: 15px;
-  line-height: 1;
-  padding: 3px 7px;
-  border-radius: 5px;
-}
-.mx:hover {
-  background: var(--line-soft);
-  color: var(--ink);
-}
-.kb-body {
-  padding: 20px 22px;
-  overflow: auto;
-  min-height: 0;
-}
-.kb-body.centered {
-  text-align: center;
-}
-.kb-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 14px 22px;
-  border-top: 1px solid var(--line-soft);
-  flex-shrink: 0;
-}
-.kb-list {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-.kb-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line-soft);
-}
-.kb-row:last-child {
-  border-bottom: none;
-}
-.kb-row .kb-name {
-  width: 200px;
-  flex-shrink: 0;
-  font-size: 13px;
-  color: var(--ink);
-  font-weight: 500;
-  text-align: left;
-}
-.kb-row .kb-name .ksub {
-  font-size: 11px;
-  color: var(--ink-3);
-  font-weight: 400;
-  margin-top: 3px;
-  line-height: 1.5;
-}
-.kb-row .kb-current {
-  flex: 1;
-  min-width: 0;
-}
-.kb-row .sbtn {
-  height: 30px;
-  padding: 0 10px;
-  font-size: 12px;
-  flex-shrink: 0;
-}
-.mhint {
-  font-size: 11px;
-  color: var(--ink-3);
-  margin-top: 16px;
-  line-height: 1.6;
-  text-align: left;
-}
-.mhint code,
-.record-hint code {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 0 3px;
-}
-.record-action {
-  font-size: 13px;
-  color: var(--ink-2);
-  margin-bottom: 24px;
-}
-.record-label {
-  font-size: 11px;
-  color: var(--ink-3);
-  margin-bottom: 8px;
-}
-.record-display {
-  font-size: 28px;
-  font-family: var(--font-mono);
-  color: var(--ink);
-  font-weight: 600;
-  padding: 20px;
-  background: var(--hover);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  min-height: 60px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.record-display .kbd i {
-  font-size: 20px;
-  padding: 6px 12px;
-  background: var(--paper);
-  border-radius: 7px;
-}
-.record-error {
-  font-size: 11.5px;
-  color: var(--ink);
-  font-weight: 600;
-  margin-top: 14px;
-}
-.record-hint {
-  font-size: 11px;
-  color: var(--ink-3);
-  margin-top: 16px;
-  line-height: 1.6;
 }
 
 /* 轻量 toast */

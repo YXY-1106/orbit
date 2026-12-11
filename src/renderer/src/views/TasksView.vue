@@ -15,6 +15,7 @@ import {
   updateTask
 } from '../stores/tasks'
 import type { Task, TaskPriority, TaskStatus, TasksFile } from '../../../shared/types'
+import { useKeyCommand } from '../composables/useKeymap'
 
 /**
  * 清单（v3.0）：左栏分组/清单，中栏列表/看板/时间线，右栏任务详情。
@@ -404,6 +405,7 @@ async function manageRenameGroup(oldName: string, e: Event): Promise<void> {
 
 const addText = ref('')
 const addInput = ref<HTMLInputElement | null>(null)
+const searchInput = ref<HTMLInputElement | null>(null)
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
 async function addTask(): Promise<void> {
@@ -630,6 +632,42 @@ function startResize(e: MouseEvent): void {
 }
 
 /* ------------------------------------------------------------------
+   快捷键
+   键位可在设置里改；这里只声明行为。
+   ------------------------------------------------------------------ */
+useKeyCommand('app.new', () => {
+  // 看板 / 时间线没有底部输入框，退回「新建任务」按钮所在的位置
+  if (!addInput.value) {
+    T.setMode('list')
+    nextTick(() => addInput.value?.focus())
+    return true
+  }
+  addInput.value.focus()
+  return true
+})
+
+useKeyCommand('app.search', () => focusSearch())
+useKeyCommand('tasks.search', () => focusSearch())
+
+function focusSearch(): boolean {
+  if (!searchInput.value) return false
+  searchInput.value.focus()
+  searchInput.value.select()
+  return true
+}
+
+useKeyCommand('tasks.new-list', () => {
+  openListModal()
+  return true
+})
+
+useKeyCommand('tasks.rename', () => {
+  if (!tasks.view.startsWith('list:')) return false
+  void startRename(tasks.view.slice(5))
+  return true
+})
+
+/* ------------------------------------------------------------------
    生命周期
    ------------------------------------------------------------------ */
 
@@ -643,14 +681,12 @@ onMounted(async () => {
     if (file) void loadTasks(true)
   })
   document.addEventListener('click', closeCtx)
-  document.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
 })
 
 onUnmounted(() => {
   offTasks?.()
   document.removeEventListener('click', closeCtx)
-  document.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
   window.clearTimeout(toastTimer)
   void flushPersist()
@@ -658,16 +694,6 @@ onUnmounted(() => {
 
 function onBeforeUnload(): void {
   void flushPersist()
-}
-
-function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'F2' && tasks.view.startsWith('list:')) {
-    const el = e.target as HTMLElement | null
-    const tag = (el?.tagName || '').toLowerCase()
-    if (tag === 'input' || tag === 'textarea' || el?.isContentEditable) return
-    e.preventDefault()
-    void startRename(tasks.view.slice(5))
-  }
 }
 
 watch(
@@ -782,7 +808,7 @@ watch(
         <h2>{{ title }}</h2>
         <span class="cnt">{{ count }} 项</span>
         <div class="right">
-          <input v-model="tasks.q" class="tk-search" type="text" placeholder="搜索任务…" />
+          <input ref="searchInput" v-model="tasks.q" class="tk-search" type="text" placeholder="搜索任务…" />
           <div class="seg" id="tkMode">
             <button
               v-for="mode in [

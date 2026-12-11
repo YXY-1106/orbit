@@ -9,7 +9,10 @@ import type {
   GoalsSnapshot,
   LabelsFile,
   NoteDoc,
+  NoteHistoryDoc,
+  NoteHistoryEntry,
   NoteMutationResult,
+  NoteWriteOptions,
   OpenWorkspaceResult,
   PomodoroData,
   PomodoroPipAction,
@@ -35,7 +38,10 @@ export type {
   GoalsSnapshot,
   LabelsFile,
   NoteDoc,
+  NoteHistoryDoc,
+  NoteHistoryEntry,
   NoteMutationResult,
+  NoteWriteOptions,
   OpenWorkspaceResult,
   PomodoroData,
   PomodoroPipAction,
@@ -82,7 +88,18 @@ const api = {
 
     /** 把标签页拖到独立窗口；x/y 是屏幕坐标，用来让新窗口出现在松手位置 */
     openNote: (relPath: string, x?: number, y?: number): Promise<boolean> =>
-      ipcRenderer.invoke('window:openNote', relPath, x, y)
+      ipcRenderer.invoke('window:openNote', relPath, x, y),
+
+    /**
+     * 拖拽开始后先在后台创建窗口，返回窗口 id。
+     * 这样 2MB 多的渲染层代码、工作区状态与笔记内容都在拖拽过程中加载完，
+     * 用户松手时只需显示窗口，感知上几乎没有等待。
+     */
+    prepareNote: (relPath: string): Promise<number> =>
+      ipcRenderer.invoke('window:prepareNote', relPath),
+    showNote: (id: number, x: number, y: number): Promise<boolean> =>
+      ipcRenderer.invoke('window:showNote', id, x, y),
+    cancelNote: (id: number): Promise<void> => ipcRenderer.invoke('window:cancelNote', id)
   },
 
   /** 文档右键菜单用的剪贴板能力；比浏览器 API 在 Electron 里更稳 */
@@ -136,8 +153,14 @@ const api = {
   },
 
   workspace: {
-    /** 启动状态：勾了不再询问就直接带回已打开的工作区 */
-    startup: (): Promise<WorkspaceStartup> => ipcRenderer.invoke('workspace:startup'),
+    /**
+     * 启动状态。skipOpen=true 时只读设置、不打开工作区，
+     * 给拖出来的笔记窗口这类派生窗口用，避免重复全量扫描与索引重建。
+     */
+    startup: (skipOpen = false): Promise<WorkspaceStartup> =>
+      ipcRenderer.invoke('workspace:startup', skipOpen),
+    /** 主进程当前已打开的工作区；没有打开时返回 null */
+    current: (): Promise<WorkspaceState | null> => ipcRenderer.invoke('workspace:current'),
     /** 让用户选一个文件夹，只返回路径，打开与否由界面决定 */
     pickDirectory: (defaultPath?: string): Promise<string | null> =>
       ipcRenderer.invoke('workspace:pick', defaultPath),
@@ -177,8 +200,11 @@ const api = {
     recent: (limit?: number): Promise<RecentNote[]> => ipcRenderer.invoke('notes:recent', limit),
     read: (relPath: string): Promise<{ ok: boolean; doc?: NoteDoc; error?: string }> =>
       ipcRenderer.invoke('notes:read', relPath),
-    write: (relPath: string, content: string): Promise<NoteMutationResult> =>
-      ipcRenderer.invoke('notes:write', relPath, content),
+    write: (
+      relPath: string,
+      content: string,
+      opts?: NoteWriteOptions
+    ): Promise<NoteMutationResult> => ipcRenderer.invoke('notes:write', relPath, content, opts),
     createNote: (parentRel: string, name: string): Promise<NoteMutationResult> =>
       ipcRenderer.invoke('notes:createNote', parentRel, name),
     createFolder: (parentRel: string, name: string): Promise<NoteMutationResult> =>
@@ -209,6 +235,21 @@ const api = {
     ): Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }> =>
       ipcRenderer.invoke('notes:exportPdf', title, html),
 
+    /** 历史版本：覆盖前自动留下的快照，新的在前 */
+    history: {
+      list: (
+        relPath: string
+      ): Promise<{ ok: boolean; entries?: NoteHistoryEntry[]; error?: string }> =>
+        ipcRenderer.invoke('notes:history:list', relPath),
+      read: (
+        relPath: string,
+        id: string
+      ): Promise<{ ok: boolean; doc?: NoteHistoryDoc; error?: string }> =>
+        ipcRenderer.invoke('notes:history:read', relPath, id),
+      restore: (relPath: string, id: string): Promise<NoteMutationResult> =>
+        ipcRenderer.invoke('notes:history:restore', relPath, id)
+    },
+
     /** 外部编辑器 / AI 改动后由主进程广播 */
     onExternalChange: (cb: (change: ExternalNoteChange) => void): (() => void) => {
       const handler = (_e: unknown, change: ExternalNoteChange) => cb(change)
@@ -225,7 +266,15 @@ const api = {
     rebuild: (): Promise<boolean> => ipcRenderer.invoke('search:rebuild'),
     /** 反向链接：哪些笔记写了 [[title]] */
     backlinks: (title: string): Promise<SearchHit[]> =>
-      ipcRenderer.invoke('search:backlinks', title)
+      ipcRenderer.invoke('search:backlinks', title),
+    /** 索引是否就绪；分片重建期间为 false，上面的查询结果为空 */
+    status: (): Promise<boolean> => ipcRenderer.invoke('search:status'),
+    /** 索引就绪状态变化（开始重建 / 重建完成）后广播 */
+    onReady: (cb: (ready: boolean) => void): (() => void) => {
+      const handler = (_e: unknown, ready: boolean) => cb(ready)
+      ipcRenderer.on('search:ready', handler)
+      return () => ipcRenderer.removeListener('search:ready', handler)
+    }
   },
 
   goals: {

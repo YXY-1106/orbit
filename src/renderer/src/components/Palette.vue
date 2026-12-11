@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SearchHit } from '../../../shared/types'
+import { searchIndex } from '../composables/useSearchIndex'
 
 /**
  * 通用命令面板：
@@ -72,6 +73,11 @@ async function updateSearch(): Promise<void> {
     results.value = []
     return
   }
+  // 索引还在后台分片构建：此时查询返回空，给出明确状态而不是「没有匹配结果」
+  if (!searchIndex.ready) {
+    results.value = []
+    return
+  }
   results.value = await window.orbit.search.query(q, 30)
   active.value = 0
 }
@@ -130,6 +136,14 @@ onBeforeUnmount(() => {
 })
 
 watch(keyword, schedule)
+
+// 索引就绪时重跑一次搜索：面板可能在索引还在建的时候就打开了
+watch(
+  () => searchIndex.ready,
+  (ready) => {
+    if (ready && props.mode === 'search') void updateSearch()
+  }
+)
 </script>
 
 <template>
@@ -157,7 +171,15 @@ watch(keyword, schedule)
           <span class="hit-path">{{ hit.relPath }}</span>
         </button>
         <div v-if="!results.length" class="palette-empty">
-          {{ keyword.trim() ? '没有匹配结果' : mode === 'search' ? '输入关键词搜索正文' : '输入笔记名快速切换' }}
+          {{
+            mode === 'search' && !searchIndex.ready
+              ? '正在建立全文索引，稍候即可搜索…'
+              : keyword.trim()
+                ? '没有匹配结果'
+                : mode === 'search'
+                  ? '输入关键词搜索正文'
+                  : '输入笔记名快速切换'
+          }}
         </div>
       </div>
     </div>

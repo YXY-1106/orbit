@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import TitleBar from './components/TitleBar.vue'
 import SideBar from './components/SideBar.vue'
 import SplitHandle from './components/SplitHandle.vue'
@@ -13,13 +13,27 @@ import PomodoroView from './views/PomodoroView.vue'
 import SettingsView from './views/SettingsView.vue'
 import PipWindow from './components/PipWindow.vue'
 import FullWindow from './components/FullWindow.vue'
+import WorkspaceLoading from './components/WorkspaceLoading.vue'
 import { loadPomodoro, handlePipAction, flushPomodoro, setMode } from './stores/pomodoro'
 import { applyWorkspaceState, workspace } from './composables/useWorkspace'
+import {
+  beginWorkspaceLoading,
+  endWorkspaceLoading,
+  workspaceLoading
+} from './composables/useWorkspaceLoading'
 import { layout, saveLayout } from './composables/useLayout'
+import { startSearchIndexTracking, stopSearchIndexTracking } from './composables/useSearchIndex'
 import { go, nav } from './composables/useNav'
 import { restoreSession, startSessionTracking } from './composables/useSession'
+import {
+  blockKeymap,
+  startKeymap,
+  stopKeymap,
+  useKeyCommand
+} from './composables/useKeymap'
 import { notes, openNote, resetNotes } from './stores/notes'
 import type { OpenWorkspaceResult } from '../../shared/types'
+import type { KeybindingAction } from '../../shared/keybindings'
 
 /**
  * 置顶小窗复用主渲染入口，用 #pip 区分：
@@ -75,8 +89,8 @@ let offConfig: (() => void) | null = null
 let offPipAction: (() => void) | null = null
 
 onMounted(async () => {
-  // 番茄钟只在主窗口加载一次（跨工作区共用）；小窗/全屏窗口只接收状态快照
-  if (!isPip && !isFull) {
+  // 番茄钟只在主窗口加载一次（跨工作区共用）；小窗/全屏/独立笔记窗口都不需要它
+  if (!isPip && !isFull && !isDetached) {
     void loadPomodoro()
     offPipAction = window.orbit.pomodoro.onAction((action) => {
       if (action === 'toggle' || action === 'reset' || action === 'skip') handlePipAction(action)
@@ -86,57 +100,96 @@ onMounted(async () => {
     })
   }
 
-  if (isPip || isFull) return
-
-  const state = await window.orbit.window.getState()
-  maximized.value = state.maximized
-  offMaximized = window.orbit.window.onMaximizedChanged((v) => {
-    maximized.value = v
-  })
-
-  // 启动流程：勾了「不再询问」时主进程直接带回已打开的工作区；
-  // 否则交给选择弹窗，用户也可以关掉它进入「未打开工作区」空状态。
-  const startup = await window.orbit.workspace.startup()
-  workspace.recent = startup.recent
-  workspace.last = startup.last
-  workspace.defaultDir = startup.defaultDir
-  workspace.skipPrompt = startup.skipPrompt
-
-  // 独立笔记窗口只承接一篇笔记：不恢复主窗口标签，也不写回会话快照。
-  if (isDetached) {
-    if (!startup.opened && startup.last) await openPath(startup.last)
-    if (workspace.root && detachedNote) {
-      resetNotes()
-      go('notes')
-      await openNote(detachedNote)
-      notes.tabs = notes.tabs.filter((tab) => tab.relPath === detachedNote)
-      notes.active = detachedNote
-    }
+  if (isPip || isFull) {
+    // 这两个窗口不跑工作区流程，别让它们也顶着一层加载遮罩
+    endWorkspaceLoading()
     return
   }
 
-  if (startup.opened) {
-    applyWorkspaceState(startup.opened)
-    // 打开工作区之后再还原：快照要拿 root 和目录树校验标签还在不在。
-    // 恢复失败不该影响启动，兜住异常继续往下走。
-    try {
-      await restoreSession()
-    } catch (err) {
-      console.warn('恢复上次位置失败', err)
+  // 快捷键引擎：主窗口与独立笔记窗口都接，小窗 / 全屏不接管键盘
+  startKeymap()
+
+  void startSearchIndexTracking()
+
+  // 启动期一旦 IPC 抛错也不能把遮罩永久留在屏幕上，统一由 finally 关闭
+  try {
+    beginWorkspaceLoading('正在启动 Orbit…')
+
+    // 独立窗口没有缩放手柄，也不需要最大化状态，省掉一次 IPC 往返
+    if (!isDetached) {
+      const state = await window.orbit.window.getState()
+      maximized.value = state.maximized
+      offMaximized = window.orbit.window.onMaximizedChanged((v) => {
+        maximized.value = v
+      })
     }
-  } else {
-    modal.value = 'startup'
+
+    // 启动流程：勾了「不再询问」时主进程直接带回已打开的工作区；
+    // 否则交给选择弹窗，用户也可以关掉它进入「未打开工作区」空状态。
+    // 独立窗口不跑完整启动：主进程的工作区已由主窗口打开，
+    // 这里只要 settings 里的 last/recent，跳过重扫目录与重建索引。
+    const startup = await window.orbit.workspace.startup(isDetached)
+    workspace.recent = startup.recent
+    workspace.last = startup.last
+    workspace.defaultDir = startup.defaultDir
+    workspace.skipPrompt = startup.skipPrompt
+
+    // 独立笔记窗口只承接一篇笔记：不恢复主窗口标签，也不写回会话快照。
+    if (isDetached) {
+      // 关键：先把主进程已打开的工作区同步过来。
+      // 否则 workspace.root 为空，NotesView 会停在「先打开工作区」空态，
+      // 即便 #note 里带着路径也不会去读盘 —— 表现就是拖出来一个空笔记窗口。
+      const opened = await window.orbit.workspace.current()
+      if (opened) {
+        applyWorkspaceState(opened)
+      } else if (startup.opened) {
+        applyWorkspaceState(startup.opened)
+      } else if (startup.last) {
+        // 冷启动兜底：主进程还没打开工作区时，用上次目录打开
+        await openPath(startup.last)
+      }
+
+      if (workspace.root && detachedNote) {
+        beginWorkspaceLoading('正在打开笔记…', detachedNote)
+        resetNotes()
+        go('notes')
+        await openNote(detachedNote)
+        notes.tabs = notes.tabs.filter((tab) => tab.relPath === detachedNote)
+        if (notes.tabs.length) notes.active = detachedNote
+      }
+      return
+    }
+
+    if (startup.opened) {
+      applyWorkspaceState(startup.opened)
+      // 打开工作区之后再还原：快照要拿 root 和目录树校验标签还在不在。
+      // 恢复失败不该影响启动，兜住异常继续往下走。
+      try {
+        await restoreSession()
+      } catch (err) {
+        console.warn('恢复上次位置失败', err)
+      }
+    } else {
+      modal.value = 'startup'
+    }
+
+    // 位置跟踪从这一刻开始：之后每次切模块 / 换笔记 / 挪光标都会节流落盘
+    startSessionTracking()
+
+    // 主进程切换工作区后广播，保证多窗口/后续派生视图看到同一份状态
+    offWorkspace = window.orbit.workspace.onChanged((s) => applyWorkspaceState(s))
+    // 设置页修改自动保存延迟后同步到所有窗口
+    offConfig = window.orbit.workspace.onConfigChanged((c) => {
+      workspace.config = c
+    })
+  } catch (err) {
+    // 启动失败时退回选择弹窗，让用户还能手动打开工作区
+    console.warn('启动流程失败', err)
+    error.value = err instanceof Error ? err.message : '启动失败'
+    if (!modal.value) modal.value = 'startup'
+  } finally {
+    endWorkspaceLoading()
   }
-
-  // 位置跟踪从这一刻开始：之后每次切模块 / 换笔记 / 挪光标都会节流落盘
-  startSessionTracking()
-
-  // 主进程切换工作区后广播，保证多窗口/后续派生视图看到同一份状态
-  offWorkspace = window.orbit.workspace.onChanged((s) => applyWorkspaceState(s))
-  // 设置页修改自动保存延迟后同步到所有窗口
-  offConfig = window.orbit.workspace.onConfigChanged((c) => {
-    workspace.config = c
-  })
 })
 
 onUnmounted(() => {
@@ -144,6 +197,8 @@ onUnmounted(() => {
   offWorkspace?.()
   offConfig?.()
   offPipAction?.()
+  stopSearchIndexTracking()
+  stopKeymap()
   flushPomodoro()
 })
 
@@ -251,6 +306,7 @@ async function openPath(root: string, isClaim = false) {
   if (busy.value) return
   busy.value = true
   error.value = ''
+  beginWorkspaceLoading(isClaim ? '正在创建工作区…' : '正在打开工作区…', root)
 
   try {
     if (!isClaim) {
@@ -266,6 +322,7 @@ async function openPath(root: string, isClaim = false) {
     if (!modal.value) modal.value = 'switch'
   } finally {
     busy.value = false
+    endWorkspaceLoading()
   }
 }
 
@@ -289,6 +346,7 @@ async function createNew(name: string, parent: string) {
   if (busy.value) return
   busy.value = true
   error.value = ''
+  beginWorkspaceLoading('正在新建工作区…', name)
   try {
     const res = await window.orbit.workspace.create(name, parent)
     await applyResult(res, 'create')
@@ -296,6 +354,7 @@ async function createNew(name: string, parent: string) {
     error.value = err instanceof Error ? err.message : '创建工作区失败'
   } finally {
     busy.value = false
+    endWorkspaceLoading()
   }
 }
 
@@ -304,6 +363,7 @@ async function openDefault() {
   if (busy.value) return
   busy.value = true
   error.value = ''
+  beginWorkspaceLoading('正在打开默认工作区…', workspace.defaultDir)
   try {
     const res = await window.orbit.workspace.openDefault()
     await applyResult(res, 'startup')
@@ -311,6 +371,7 @@ async function openDefault() {
     error.value = err instanceof Error ? err.message : '打开默认工作区失败'
   } finally {
     busy.value = false
+    endWorkspaceLoading()
   }
 }
 
@@ -335,6 +396,61 @@ function detachedMinimize(): void {
 function detachedClose(): void {
   void window.orbit.window.close()
 }
+
+/* ------------------------------------------------------------------
+   全局快捷键
+   键位定义在 shared/keybindings.ts（用户可在设置里改），这里只声明
+   「按下之后做什么」。模块内的动作（新建笔记、保存、重命名……）由各自
+   的视图注册，所以这里不需要判断当前在哪个模块。
+   ------------------------------------------------------------------ */
+useKeyCommand('app.settings', () => {
+  handleNavigate('settings')
+  return true
+})
+
+useKeyCommand('app.toggle-sidebar', () => {
+  toggleSidebar()
+  return true
+})
+
+useKeyCommand('app.switch-workspace', () => {
+  if (busy.value) return false
+  showModal('switch')
+  return true
+})
+
+const NAV_SHORTCUTS: { action: KeybindingAction; view: string }[] = [
+  { action: 'nav.dashboard', view: 'dashboard' },
+  { action: 'nav.goals', view: 'goals' },
+  { action: 'nav.countdowns', view: 'countdowns' },
+  { action: 'nav.notes', view: 'notes' },
+  { action: 'nav.tasks', view: 'tasks' },
+  { action: 'nav.pomodoro', view: 'pomodoro' }
+]
+
+for (const item of NAV_SHORTCUTS) {
+  useKeyCommand(item.action, () => {
+    handleNavigate(item.view)
+    return true
+  })
+}
+
+/**
+ * 工作区弹窗、设置面板开着时把快捷键挂起：
+ * 里面的输入框不该被 Ctrl+N 之类穿透，设置页录制键位时也才能收到原始按键。
+ */
+let releaseModalKeys: (() => void) | null = null
+watch(
+  () => !!modal.value || settingsOpen.value,
+  (open) => {
+    if (open && !releaseModalKeys) {
+      releaseModalKeys = blockKeymap()
+    } else if (!open && releaseModalKeys) {
+      releaseModalKeys()
+      releaseModalKeys = null
+    }
+  }
+)
 
 /* ------------------------------------------------------------------
    窗口缩放
@@ -381,6 +497,11 @@ function endResize() {
     <div class="detached-body">
       <NotesView />
     </div>
+    <WorkspaceLoading
+      v-if="workspaceLoading.active"
+      :title="workspaceLoading.title"
+      :detail="workspaceLoading.detail"
+    />
   </div>
 
   <!-- 最大化时圆角和阴影自动收掉 -->
@@ -454,6 +575,13 @@ function endResize() {
         @claim-confirm="confirmClaim"
         @set-skip="setSkipPrompt"
       />
+
+      <!-- 启动 / 切换工作区期间盖住卡片，直到新工作区真正挂上 -->
+      <WorkspaceLoading
+        v-if="workspaceLoading.active"
+        :title="workspaceLoading.title"
+        :detail="workspaceLoading.detail"
+      />
     </div>
 
     <!-- 窗口边缘的缩放手柄（最大化时隐藏） -->
@@ -474,6 +602,7 @@ function endResize() {
 
 <style scoped>
 .detached-shell {
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;

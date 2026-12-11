@@ -184,8 +184,13 @@ export async function openWorkspace(rootRaw: string, claim: boolean): Promise<Op
   // 笔记模块的路径校验与监听都基于这个根目录
   setSessionRoot(root)
   startWatcher(root)
-  // 全文索引后台重建，不阻塞界面打开
-  void rebuildSearchIndex(root, current.tree)
+  // 全文索引排到本次 IPC 回复之后：让 saveSettings 和 workspace:open/startup 的回包
+  // 先用完事件循环，再开始分片建索引，否则启动那一下仍会被索引的读盘挤慢。
+  // 索引重建内部按批 setImmediate 让出，期间搜索/反链由 search:ready 广播驱动刷新。
+  const opened = current
+  setImmediate(() => {
+    void rebuildSearchIndex(opened.root, opened.tree)
+  })
 
   // 记住最近工作区与上次使用：应用级设置，换工作区不影响窗口行为
   const settings = await saveSettings({
@@ -259,7 +264,7 @@ export async function openDefaultWorkspace(): Promise<OpenWorkspaceResult> {
  * 勾了「不再询问」且上次的工作区还在、仍带标记 → 直接打开；
  * 否则返回 null 让界面弹选择框（上次目录被删或标记丢失时不静默认领）。
  */
-export async function getStartupState(): Promise<WorkspaceStartup> {
+export async function getStartupState(skipOpen = false): Promise<WorkspaceStartup> {
   const s = loadSettings()
   const base: WorkspaceStartup = {
     opened: null,
@@ -269,13 +274,25 @@ export async function getStartupState(): Promise<WorkspaceStartup> {
     defaultDir: s.defaultWorkspaceDir
   }
 
-  if (s.skipWorkspacePrompt && s.lastWorkspace) {
+  // 派生窗口（拖出的笔记窗口）只需要 settings 里的 last/recent 等字段，
+  // 绝不能在这里再 openWorkspace：那会重扫整棵目录树、重建全文索引、重启 watcher，
+  // 在几千篇笔记的工作区里每次拖标签都要等好几秒。
+  if (!skipOpen && s.skipWorkspacePrompt && s.lastWorkspace) {
     const result = await openWorkspace(s.lastWorkspace, false)
     if (result.ok && result.state) {
       return { ...base, opened: result.state, recent: result.recent ?? base.recent }
     }
   }
   return base
+}
+
+/**
+ * 当前工作区快照。
+ * 独立笔记窗口等派生窗口直接读它，避免重新走一遍 openWorkspace：
+ * 主进程状态是全局共享的，拖出标签时工作区必然已经打开。
+ */
+export function getCurrentWorkspace(): WorkspaceState | null {
+  return current
 }
 
 /** 打开系统目录选择框，返回用户选中的路径；取消返回 null */
@@ -305,7 +322,12 @@ export async function openCurrentInFileManager(): Promise<void> {
 
 /** 注册工作区相关 IPC，由主进程入口调用 */
 export function registerWorkspaceIpc(): void {
-  ipcMain.handle('workspace:startup', () => getStartupState())
+  ipcMain.handle('workspace:startup', (_e, skipOpen?: unknown) =>
+    getStartupState(skipOpen === true)
+  )
+
+  // 已打开的工作区快照：派生窗口（拖出的笔记窗口）用它同步渲染层状态
+  ipcMain.handle('workspace:current', () => getCurrentWorkspace())
 
   ipcMain.handle('workspace:pick', (e, defaultPath: unknown) =>
     pickDirectory(BrowserWindow.fromWebContents(e.sender), defaultPath)

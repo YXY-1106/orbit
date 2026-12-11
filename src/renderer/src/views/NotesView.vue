@@ -5,11 +5,13 @@ import MarkdownEditor from '../components/MarkdownEditor.vue'
 import FileViewer from '../components/FileViewer.vue'
 import Palette from '../components/Palette.vue'
 import SplitHandle from '../components/SplitHandle.vue'
-import type { SearchHit, WorkspaceNode } from '../../../shared/types'
+import type { NoteHistoryEntry, SearchHit, WorkspaceNode } from '../../../shared/types'
 import type { TreeEditing } from '../types/tree'
 import type { NoteTab } from '../stores/notes'
 import { workspace } from '../composables/useWorkspace'
+import { searchIndex } from '../composables/useSearchIndex'
 import { layout, saveLayout } from '../composables/useLayout'
+import { blockKeymap, useKeyCommand } from '../composables/useKeymap'
 import { notesUi } from '../composables/useNotesUi'
 import { normalizeKey, slugify } from '../editor/slug'
 import {
@@ -34,6 +36,7 @@ import {
   restoreDraft,
   saveActiveNow,
   setActive,
+  setEncoding,
   tabKindOf,
   targetParent,
   titleOf,
@@ -83,13 +86,30 @@ const moreOpen = ref(false)
 const tabMenu = ref<{ relPath: string; x: number; y: number } | null>(null)
 /** 状态栏的 diff 详情弹层 */
 const saveInfoOpen = ref(false)
+/** 状态栏字数详情 / 编码菜单 */
+const statOpen = ref(false)
+const encOpen = ref(false)
+/** 历史版本弹窗 */
+const historyOpen = ref(false)
+const historyEntries = ref<NoteHistoryEntry[]>([])
+const historySel = ref<string | null>(null)
+const historyContent = ref('')
+const historyLoading = ref(false)
 /** 当前标签在标签栏中的位置，用来判断「关闭右侧」有没有可关的标签 */
 const tabMenuIndex = computed(() => {
   const rel = tabMenu.value?.relPath
   return rel ? notes.tabs.findIndex((t) => t.relPath === rel) : -1
 })
-/** 标签拖出状态：拖过阈值才生成独立窗口，普通点击仍然只是切标签 */
-const tabDrag = ref<{ relPath: string; startX: number; startY: number; moved: boolean } | null>(null)
+/** 标签拖出状态：拖过阈值就开始后台预创建窗口，普通点击仍然只是切标签 */
+interface TabDrag {
+  relPath: string
+  startX: number
+  startY: number
+  moved: boolean
+  /** 拖拽过 8px 后就开始后台加载窗口，松手时直接显示，把加载时间藏进拖拽手势 */
+  prepared?: Promise<number>
+}
+const tabDrag = ref<TabDrag | null>(null)
 const suppressTabClick = ref(false)
 
 /** 三种视图按这个顺序循环，图标按钮点一次切到下一个 */
@@ -181,6 +201,28 @@ const diffSummary = computed(() => {
   if (!s.writtenLines) return '仅查看 · 0 行重写'
   return `仅 ${s.writtenLines} 行 · ${s.unchangedLines} 未改`
 })
+
+/** 字数详情：字数按非空白字符算，阅读时长按 300 字/分钟估 */
+const statInfo = computed(() => {
+  void notes.contentVersion
+  const text = notes.active && !isFileTab.value ? getText(notes.active) : ''
+  const words = text.replace(/\s/g, '').length
+  const paras = text.split(/\n\s*\n/).filter((s) => s.trim()).length
+  return {
+    words,
+    chars: text.length,
+    paras,
+    minutes: Math.max(1, Math.round(words / 300))
+  }
+})
+
+/** 状态栏编码文案 */
+const encLabel = computed(
+  () =>
+    `${notes.encoding.bom ? 'UTF-8 BOM' : 'UTF-8'} · ${
+      notes.encoding.eol === 'crlf' ? 'CRLF' : 'LF'
+    }`
+)
 
 /** 打开文件时把它所在的目录链展开，树里能直接看到 */
 function expandPath(relPath: string): void {
@@ -320,6 +362,8 @@ function closeMenu(): void {
   moreOpen.value = false
   tabMenu.value = null
   saveInfoOpen.value = false
+  statOpen.value = false
+  encOpen.value = false
 }
 
 /* ---------- 标签页右键菜单 ---------- */
@@ -424,6 +468,16 @@ function tabOpenDetached(): void {
   if (rel) void openDetachedTab(rel)
 }
 
+/** 拖拽取消时回收后台预创建的窗口 */
+function discardPrepared(drag: TabDrag | null): void {
+  if (!drag?.prepared) return
+  void drag.prepared
+    .then((id) => {
+      if (id) void window.orbit.window.cancelNote(id)
+    })
+    .catch(() => {})
+}
+
 function onTabPointerDown(tab: NoteTab, e: PointerEvent): void {
   if (e.button !== 0 || !isNotePath(tab.relPath)) return
   tabDrag.value = { relPath: tab.relPath, startX: e.clientX, startY: e.clientY, moved: false }
@@ -433,17 +487,35 @@ function onTabPointerDown(tab: NoteTab, e: PointerEvent): void {
 function onTabPointerMove(e: PointerEvent): void {
   const drag = tabDrag.value
   if (!drag) return
-  if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) > 8) drag.moved = true
+  if (drag.moved) return
+  if (Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) <= 8) return
+
+  drag.moved = true
+  // 一确认是拖拽就后台加载窗口，把最耗时的部分和拖拽动作重叠掉
+  drag.prepared = window.orbit.window.prepareNote(drag.relPath).catch(() => 0)
 }
 
-function onTabPointerUp(e: PointerEvent): void {
+async function onTabPointerUp(e: PointerEvent): Promise<void> {
   const drag = tabDrag.value
   tabDrag.value = null
   if (!drag?.moved) return
   const distance = Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY)
-  if (distance < 64) return
+  if (distance < 64) {
+    discardPrepared(drag)
+    return
+  }
   suppressTabClick.value = true
-  void openDetachedTab(drag.relPath, e.screenX, e.screenY, true)
+
+  // 预创建还没回来就等它；失败则回退到原来的「松手才创建」
+  const preparedId = drag.prepared ? await drag.prepared : 0
+  const shown = preparedId ? await window.orbit.window.showNote(preparedId, e.screenX, e.screenY) : false
+  const ok = shown || (await window.orbit.window.openNote(drag.relPath, e.screenX, e.screenY))
+  if (ok) await closeTab(drag.relPath)
+}
+
+function onTabPointerCancel(): void {
+  discardPrepared(tabDrag.value)
+  tabDrag.value = null
 }
 
 function onTabClick(tab: NoteTab): void {
@@ -462,7 +534,14 @@ function cycleMode(): void {
 
 /** 解析相对当前笔记的路径（../、./） */
 function resolveRelative(fromRel: string, href: string): string | null {
-  const target = href.split('#')[0]
+  let target = href.split('#')[0].trim()
+  // 标准 Markdown 链接可能写成 <路径> 或百分号编码，先还原成原始路径
+  if (target.startsWith('<') && target.endsWith('>')) target = target.slice(1, -1)
+  try {
+    target = decodeURIComponent(target)
+  } catch {
+    // 编码不合法就按原文处理
+  }
   if (!target || /^[a-zA-Z][\w+.-]*:/.test(target)) return null
   const parts = (parentOf(fromRel) ? parentOf(fromRel).split('/') : []).concat(target.split(/[\/]/))
   const stack: string[] = []
@@ -653,69 +732,87 @@ async function createLinkedNote(): Promise<void> {
 }
 
 async function refreshBacklinks(): Promise<void> {
-  if (!notes.active) {
+  if (!notes.active || !searchIndex.ready) {
     backlinks.value = []
     return
   }
   backlinks.value = await window.orbit.search.backlinks(titleOf(notes.active))
 }
 
+/** 改编码 / 换行：立即按新格式重写一次文件 */
+async function applyEncoding(patch: { bom?: boolean; eol?: 'lf' | 'crlf' }): Promise<void> {
+  encOpen.value = false
+  await setEncoding(patch)
+  flash.value = `已按 ${encLabel.value} 重写文件`
+  setTimeout(() => {
+    flash.value = ''
+  }, 2400)
+}
+
+function fmtTime(at: number): string {
+  const d = new Date(at)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  return `${(n / 1024).toFixed(1)} KB`
+}
+
+/** 打开历史版本：列出快照并默认看最新一份 */
+async function openHistory(): Promise<void> {
+  if (!notes.active || isFileTab.value) return
+  const rel = notes.active
+  historyOpen.value = true
+  historyLoading.value = true
+  historyEntries.value = []
+  historySel.value = null
+  historyContent.value = ''
+  const res = await window.orbit.notes.history.list(rel)
+  historyLoading.value = false
+  if (!res.ok) {
+    notes.error = res.error || '读取历史版本失败'
+    return
+  }
+  historyEntries.value = res.entries ?? []
+  if (historyEntries.value.length) await selectHistory(historyEntries.value[0].id)
+}
+
+async function selectHistory(id: string): Promise<void> {
+  if (!notes.active) return
+  historySel.value = id
+  const res = await window.orbit.notes.history.read(notes.active, id)
+  historyContent.value = res.ok && res.doc ? res.doc.content : ''
+}
+
+/** 恢复某个版本：主进程会先把当前内容再存一份，误点还能退回 */
+async function restoreHistory(): Promise<void> {
+  if (!notes.active || !historySel.value) return
+  const rel = notes.active
+  const id = historySel.value
+  const res = await window.orbit.notes.history.restore(rel, id)
+  if (!res.ok) {
+    notes.error = res.error || '恢复失败'
+    return
+  }
+  replaceText(rel, res.content ?? '', true)
+  historyOpen.value = false
+  flash.value = '已恢复历史版本'
+  setTimeout(() => {
+    flash.value = ''
+  }, 2400)
+  void refreshBacklinks()
+}
+
+/**
+ * 只保留 Esc：它不是可配置的快捷键，而是「取消当前动作」的通用出口。
+ * 其余按键都走 useKeymap 注册的命令，用户可以在设置里改。
+ */
 async function onKeydown(e: KeyboardEvent): Promise<void> {
-  const target = e.target as HTMLElement | null
-  const typing =
-    !!target &&
-    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || !!target.closest('.cm-editor'))
-  const mod = e.ctrlKey || e.metaKey
-
-  if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
-    e.preventDefault()
-    palette.value = 'search'
-    return
-  }
-  if (mod && e.key.toLowerCase() === 'o') {
-    e.preventDefault()
-    palette.value = 'quick'
-    return
-  }
-  if (mod && e.key.toLowerCase() === 'n') {
-    e.preventDefault()
-    startCreate(e.shiftKey ? 'folder' : 'note')
-    return
-  }
-  if (mod && e.key.toLowerCase() === 'w') {
-    if (notes.active) {
-      e.preventDefault()
-      await closeTab(notes.active)
-    }
-    return
-  }
-  if (mod && e.key.toLowerCase() === 's') {
-    e.preventDefault()
-    await saveActiveNow()
-    return
-  }
-  if (mod && e.key.toLowerCase() === 'b') {
-    e.preventDefault()
-    emit('toggle-sidebar')
-    return
-  }
-  if (e.key === 'Escape') {
-    closeMenu()
-    if (editing.value) cancelEdit()
-    return
-  }
-  if (typing || !treeFocused.value) return
-
-  if (e.key === 'F2' && notes.selected) {
-    e.preventDefault()
-    startRename(notes.selected)
-  } else if (e.key === 'Delete' && notes.selected) {
-    e.preventDefault()
-    askTrash(notes.selected)
-  } else if (e.key === 'Enter' && notes.selected) {
-    e.preventDefault()
-    await activateNode(notes.selected)
-  }
+  if (e.key !== 'Escape') return
+  closeMenu()
+  if (editing.value) cancelEdit()
 }
 
 function onTreeBlur(e: FocusEvent): void {
@@ -737,6 +834,14 @@ watch(
   }
 )
 
+// 启动时索引在后台分片建；就绪广播到达后再拉一次反链，避免一直停在空状态
+watch(
+  () => searchIndex.ready,
+  (ready) => {
+    if (ready) void refreshBacklinks()
+  }
+)
+
 watch(
   () => workspace.root,
   () => {
@@ -747,6 +852,105 @@ watch(
     pendingTrash.value = null
   }
 )
+
+/* ------------------------------------------------------------------
+   快捷键
+   键位在 shared/keybindings.ts 里定义、可在设置里改，这里只声明行为。
+   文件树上的三个动作（重命名 / 删除 / 打开）要求焦点在树里，
+   否则在正文里按 Delete 会误删文件。
+   ------------------------------------------------------------------ */
+function switchTab(delta: number): boolean {
+  const tabs = notes.tabs
+  if (tabs.length < 2) return false
+  const index = tabs.findIndex((t) => t.relPath === notes.active)
+  if (index < 0) return false
+  setActive(tabs[(index + delta + tabs.length) % tabs.length].relPath)
+  return true
+}
+
+useKeyCommand('app.new', () => {
+  if (!workspace.root) return false
+  startCreate('note')
+  return true
+})
+
+useKeyCommand('notes.new-folder', () => {
+  if (!workspace.root) return false
+  startCreate('folder')
+  return true
+})
+
+useKeyCommand('app.search', () => {
+  if (!workspace.root) return false
+  palette.value = 'search'
+  return true
+})
+
+useKeyCommand('app.quick-open', () => {
+  if (!workspace.root) return false
+  palette.value = 'quick'
+  return true
+})
+
+useKeyCommand('notes.save', () => {
+  if (!notes.active) return false
+  void saveActiveNow()
+  return true
+})
+
+useKeyCommand('notes.close-tab', () => {
+  if (!notes.active) return false
+  void closeTab(notes.active)
+  return true
+})
+
+useKeyCommand('notes.next-tab', () => switchTab(1))
+useKeyCommand('notes.prev-tab', () => switchTab(-1))
+
+useKeyCommand('notes.rename', () => {
+  if (!treeFocused.value || !notes.selected) return false
+  startRename(notes.selected)
+  return true
+})
+
+useKeyCommand('notes.delete', () => {
+  if (!treeFocused.value || !notes.selected) return false
+  askTrash(notes.selected)
+  return true
+})
+
+useKeyCommand('notes.open', () => {
+  if (!treeFocused.value || !notes.selected) return false
+  void activateNode(notes.selected)
+  return true
+})
+
+useKeyCommand('notes.toggle-outline', () => {
+  notesUi.outlineOpen = !notesUi.outlineOpen
+  return true
+})
+
+useKeyCommand('notes.cycle-mode', () => {
+  cycleMode()
+  return true
+})
+
+useKeyCommand('notes.history', () => {
+  if (!notes.active) return false
+  void openHistory()
+  return true
+})
+
+/** 命令面板开着时挂起全局快捷键：面板自己吃方向键与 Esc */
+let releasePaletteKeys: (() => void) | null = null
+watch(palette, (open) => {
+  if (open && !releasePaletteKeys) {
+    releasePaletteKeys = blockKeymap()
+  } else if (!open && releasePaletteKeys) {
+    releasePaletteKeys()
+    releasePaletteKeys = null
+  }
+})
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
@@ -878,7 +1082,7 @@ onUnmounted(() => {
             @pointerdown="onTabPointerDown(tab, $event)"
             @pointermove="onTabPointerMove"
             @pointerup="onTabPointerUp"
-            @pointercancel="tabDrag = null"
+            @pointercancel="onTabPointerCancel"
           >
             <span class="tn">{{ tab.title }}</span>
             <span v-if="tab.dirty" class="dot" />
@@ -945,6 +1149,7 @@ onUnmounted(() => {
                   </svg>
                 </button>
                 <div v-if="moreOpen" class="more-menu">
+                  <button class="mi" @click="moreOpen = false; openHistory()">历史版本</button>
                   <button class="mi" @click="moreOpen = false; editorRef?.openFind()">
                     查找和替换<span class="hk">Ctrl+F</span>
                   </button>
@@ -986,6 +1191,7 @@ onUnmounted(() => {
               @open-href="openHref"
               @open-file="handleOpenFile"
               @open-tag="handleOpenTag"
+              @open-history="openHistory"
             />
             <!-- 大纲收起时手柄一并隐藏，避免留一条拖不动的线 -->
             <SplitHandle
@@ -1026,9 +1232,12 @@ onUnmounted(() => {
                 @click="openPaletteHit(b.relPath, b.line)"
               >
                 <span class="bl-title">{{ b.title }}</span>
+                <span class="bl-path">{{ parentOf(b.relPath) || '根目录' }} · 第 {{ b.line }} 行</span>
                 <span class="bl-snippet">{{ b.snippet }}</span>
               </button>
-              <div v-if="!backlinks.length" class="outline-empty">还没有笔记链接到这里</div>
+              <div v-if="!backlinks.length" class="outline-empty">
+                {{ searchIndex.ready ? '还没有笔记链接到这里' : '正在建立全文索引，稍候即可查看反向链接…' }}
+              </div>
             </div>
           </aside>
           </template>
@@ -1046,8 +1255,22 @@ onUnmounted(() => {
           >
             {{ diffSummary }}
           </button>
-          <span v-if="!isFileTab">{{ wordCount }} 字</span>
-          <span v-if="!isFileTab">UTF-8</span>
+          <button
+            v-if="!isFileTab"
+            class="st-btn"
+            data-tip="查看字数统计"
+            @click.stop="statOpen = !statOpen; encOpen = false"
+          >
+            {{ wordCount }} 字
+          </button>
+          <button
+            v-if="!isFileTab"
+            class="st-btn"
+            data-tip="查看 / 切换编码与换行"
+            @click.stop="encOpen = !encOpen; statOpen = false"
+          >
+            {{ encLabel }}
+          </button>
           <span v-if="!isFileTab">上次保存 {{ lastSavedText }}</span>
           <span class="sp" />
           <button
@@ -1055,18 +1278,30 @@ onUnmounted(() => {
             class="st-toggle"
             :class="{ on: notesUi.focusMode }"
             data-tip="专注模式：只高亮当前行"
+            aria-label="专注模式"
             @click.stop="notesUi.focusMode = !notesUi.focusMode"
           >
-            专注
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.2 5.6V3.8A1.6 1.6 0 0 1 3.8 2.2h1.8" />
+              <path d="M10.4 2.2h1.8a1.6 1.6 0 0 1 1.6 1.6v1.8" />
+              <path d="M13.8 10.4v1.8a1.6 1.6 0 0 1-1.6 1.6h-1.8" />
+              <path d="M5.6 13.8H3.8a1.6 1.6 0 0 1-1.6-1.6v-1.8" />
+              <circle cx="8" cy="8" r="2.1" />
+            </svg>
           </button>
           <button
             v-if="!isFileTab"
             class="st-toggle"
             :class="{ on: notesUi.typewriterMode }"
             data-tip="打字机模式：光标保持居中"
+            aria-label="打字机模式"
             @click.stop="notesUi.typewriterMode = !notesUi.typewriterMode"
           >
-            打字机
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 2.4v11.2" />
+              <path d="M5.7 4.9 8 2.6l2.3 2.3" />
+              <path d="M5.7 11.1 8 13.4l2.3-2.3" />
+            </svg>
           </button>
           <span v-if="!isFileTab">自动保存 {{ workspace.config.autosaveDelaySec }} 秒</span>
           <span v-else>{{ notes.active?.split('.').pop()?.toUpperCase() }} 文件</span>
@@ -1081,6 +1316,35 @@ onUnmounted(() => {
             <div class="sp-row"><span>格式重写</span><b>{{ notes.lastSave?.reformattedLines ?? 0 }}</b></div>
             <div class="sp-row"><span>改动段</span><b>{{ notes.lastSave?.hunks ?? 0 }}</b></div>
             <p>正文按编辑器原文落盘，不重排格式；统计来自磁盘内容与本次写入内容的行级 diff。</p>
+          </div>
+
+          <div v-if="statOpen && !isFileTab" class="stat-pop" @click.stop>
+            <div class="sp-head">
+              <strong>字数统计</strong>
+              <button @click="statOpen = false">×</button>
+            </div>
+            <div class="stat-grid">
+              <div class="stat-cell"><b>{{ statInfo.words.toLocaleString() }}</b><span>正文字数</span></div>
+              <div class="stat-cell"><b>{{ statInfo.chars.toLocaleString() }}</b><span>字符数</span></div>
+              <div class="stat-cell"><b>{{ statInfo.paras }}</b><span>段落</span></div>
+              <div class="stat-cell"><b>{{ statInfo.minutes }}</b><span>阅读分钟</span></div>
+            </div>
+          </div>
+
+          <div v-if="encOpen && !isFileTab" class="enc-pop" @click.stop>
+            <button class="enc-row" :class="{ on: !notes.encoding.bom }" @click="applyEncoding({ bom: false })">
+              UTF-8<span class="hk">无 BOM</span>
+            </button>
+            <button class="enc-row" :class="{ on: notes.encoding.bom }" @click="applyEncoding({ bom: true })">
+              UTF-8<span class="hk">带 BOM</span>
+            </button>
+            <div class="enc-sep" />
+            <button class="enc-row" :class="{ on: notes.encoding.eol === 'lf' }" @click="applyEncoding({ eol: 'lf' })">
+              LF<span class="hk">Unix</span>
+            </button>
+            <button class="enc-row" :class="{ on: notes.encoding.eol === 'crlf' }" @click="applyEncoding({ eol: 'crlf' })">
+              CRLF<span class="hk">Windows</span>
+            </button>
           </div>
         </div>
       </template>
@@ -1179,6 +1443,40 @@ onUnmounted(() => {
         <div class="confirm-actions">
           <button class="sbtn" @click="pendingTrash = null">取消</button>
           <button class="sbtn dark" @click="confirmTrash">移到回收目录</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 历史版本 -->
+    <div v-if="historyOpen" class="confirm-mask" @click.self="historyOpen = false">
+      <div class="hist-modal">
+        <div class="hist-head">
+          <h3>历史版本 · {{ notes.active ? titleOf(notes.active) : '' }}</h3>
+          <button class="hist-x" @click="historyOpen = false">×</button>
+        </div>
+        <div class="hist-body">
+          <div class="hist-list">
+            <div v-if="historyLoading" class="hist-empty">读取中…</div>
+            <div v-else-if="!historyEntries.length" class="hist-empty">
+              还没有历史版本。<br />每次保存前会自动留一份快照。
+            </div>
+            <button
+              v-for="e in historyEntries"
+              :key="e.id"
+              class="hist-row"
+              :class="{ on: e.id === historySel }"
+              @click="selectHistory(e.id)"
+            >
+              <b>{{ fmtTime(e.at) }}</b>
+              <span>{{ fmtBytes(e.bytes) }}</span>
+            </button>
+          </div>
+          <pre class="hist-preview">{{ historyContent || '选择一个版本查看内容' }}</pre>
+        </div>
+        <div class="hist-foot">
+          <span class="hist-hint">恢复前会把当前内容再存一份，误点也能退回</span>
+          <button class="sbtn" @click="historyOpen = false">关闭</button>
+          <button class="sbtn dark" :disabled="!historySel" @click="restoreHistory">恢复此版本</button>
         </div>
       </div>
     </div>
@@ -1680,6 +1978,15 @@ onUnmounted(() => {
   color: var(--ink);
 }
 
+.bl-path {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .bl-snippet {
   font-size: 10.5px;
   color: var(--ink-3);
@@ -1787,6 +2094,29 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
+/* 专注 / 打字机：纯图标按钮，文字提示交给 tooltip */
+.statusbar .st-toggle {
+  width: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.statusbar .st-toggle svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* 开启时线更实一点，让状态在只有图标时也能看出来 */
+.statusbar .st-toggle.on svg {
+  stroke-width: 1.7;
+}
+
 .save-pop {
   position: absolute;
   right: 16px;
@@ -1838,6 +2168,171 @@ onUnmounted(() => {
   line-height: 1.6;
   color: var(--ink-4);
 }
+
+/* 字数详情 / 编码菜单 */
+.stat-pop,
+.enc-pop {
+  position: absolute;
+  bottom: 36px;
+  z-index: 30;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: 0 14px 36px rgba(10, 15, 22, .16);
+  color: var(--ink-3);
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+}
+.stat-pop { right: 132px; width: 250px; }
+.enc-pop { right: 44px; width: 190px; padding: 5px; }
+.stat-pop .sp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.stat-pop .sp-head strong { font-size: 12px; color: var(--ink); }
+.stat-pop .sp-head button {
+  border: none;
+  background: transparent;
+  color: var(--ink-4);
+  font-size: 14px;
+  cursor: pointer;
+}
+.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.stat-cell {
+  padding: 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--canvas);
+}
+.stat-cell b {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.stat-cell span { display: block; margin-top: 2px; font-size: 10.5px; color: var(--ink-3); }
+.enc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.enc-row:hover { background: var(--hover); color: var(--ink); }
+.enc-row.on { background: var(--active); color: var(--ink); }
+.enc-row .hk { font-family: var(--font-mono); font-size: 9.5px; color: var(--ink-4); }
+.enc-sep { height: 1px; margin: 4px 6px; background: var(--line-soft); }
+
+/* 历史版本 */
+.hist-modal {
+  width: 720px;
+  max-width: 100%;
+  height: 520px;
+  max-height: 86%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 48px rgba(10, 15, 22, .2);
+}
+.hist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.hist-head h3 { font-size: 14px; font-weight: 600; color: var(--ink); }
+.hist-x {
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-4);
+  font-size: 15px;
+  cursor: pointer;
+}
+.hist-x:hover { background: var(--line-soft); color: var(--ink); }
+.hist-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 210px 1fr;
+}
+.hist-list {
+  overflow-y: auto;
+  padding: 6px;
+  border-right: 1px solid var(--line-soft);
+}
+.hist-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.hist-row:hover { background: var(--hover); }
+.hist-row.on { background: var(--active); }
+.hist-row b {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.hist-row span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
+}
+.hist-empty {
+  padding: 22px 12px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--ink-3);
+  text-align: center;
+}
+.hist-preview {
+  margin: 0;
+  padding: 16px 18px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.8;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.hist-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-soft);
+}
+.hist-hint { margin-right: auto; font-size: 10.5px; color: var(--ink-4); }
 
 .empty-editor {
   flex: 1;

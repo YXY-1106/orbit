@@ -4,6 +4,7 @@ import AppModal from '../components/AppModal.vue'
 import Select from '../components/Select.vue'
 import DatePicker from '../components/DatePicker.vue'
 import { workspace } from '../composables/useWorkspace'
+import { useKeyCommand } from '../composables/useKeymap'
 import {
   addCountdown,
   countdownDate,
@@ -88,6 +89,12 @@ function openNew(): void {
   form.note = ''
   formError.value = ''
 }
+
+/** Ctrl+N：打开新建弹窗（键位可在设置里改） */
+useKeyCommand('app.new', () => {
+  openNew()
+  return true
+})
 
 /** 打开编辑弹窗 */
 function openEdit(id: string): void {

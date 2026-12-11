@@ -4,6 +4,7 @@ import AppModal from '../components/AppModal.vue'
 import Select from '../components/Select.vue'
 import DatePicker from '../components/DatePicker.vue'
 import { workspace } from '../composables/useWorkspace'
+import { useKeyCommand } from '../composables/useKeymap'
 import {
   addLabel,
   createGoal,
@@ -893,31 +894,28 @@ function useCount(id: string): number {
 }
 
 /**
- * 全局快捷键。
- * F2：对当前选中的分组 / 目标就地改名（输入框里按 F2 不触发）；
  * Esc：先退出改名，再退出详情编辑，最后收起菜单。
+ * 其余按键走 useKeymap 注册的命令（F2 改名、Ctrl+N 新建），可在设置里改。
  */
 function onKeydown(e: KeyboardEvent): void {
-  const target = e.target as HTMLElement | null
-  const typing =
-    !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-
-  if (e.key === 'Escape') {
-    if (renamingId.value) cancelRename()
-    else if (editing.value) cancelEdit()
-    else if (ctxMenu.visible) hideContextMenu()
-    return
-  }
-
-  if (typing) return
-
-  if (e.key === 'F2' && goals.view === 'tree') {
-    const node = findNode(goals.selectedId)
-    if (!node) return
-    e.preventDefault()
-    startRename(node)
-  }
+  if (e.key !== 'Escape') return
+  if (renamingId.value) cancelRename()
+  else if (editing.value) cancelEdit()
+  else if (ctxMenu.visible) hideContextMenu()
 }
+
+useKeyCommand('goals.rename', () => {
+  if (goals.view !== 'tree') return false
+  const node = findNode(goals.selectedId)
+  if (!node) return false
+  startRename(node)
+  return true
+})
+
+useKeyCommand('app.new', () => {
+  openGoalModal(null)
+  return true
+})
 
 /** 点击菜单外任意位置时收起右键 / 更多菜单（参照 ui.html 的 pickMenu 关闭逻辑） */
 function onDocPointerdown(e: PointerEvent): void {

@@ -14,12 +14,12 @@ import 'katex/dist/katex.min.css'
 import { installCountdownNoteTip, installTooltip } from './tooltip'
 import { loadLayout } from './composables/useLayout'
 
-// 面板宽度是首帧就要正确的：先读设置再挂载，挂载后再补会看到侧栏从默认宽度滑到用户宽度。
-// loadLayout 内部已兜底，读失败也只是用默认值启动。
-void loadLayout().finally(() => {
-  createApp(App).mount('#app')
-  // 全站提示框要在 app 挂载后再装：它会往 body 追加浮层
-  installTooltip()
-  // 倒数日备注提示框走主进程的独立小窗口，不复用全站 .tip
-  installCountdownNoteTip()
-})
+// 先挂载再读布局：settings.get 可能被忙碌的主进程卡住几秒，
+// 等它返回才挂载的话，启动加载动画根本没机会显示。
+// 布局值读到后会响应式修正，代价最多是侧栏宽度跳一帧。
+void loadLayout()
+createApp(App).mount('#app')
+// 全站提示框要在 app 挂载后再装：它会往 body 追加浮层
+installTooltip()
+// 倒数日备注提示框走主进程的独立小窗口，不复用全站 .tip
+installCountdownNoteTip()

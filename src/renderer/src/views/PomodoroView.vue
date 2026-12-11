@@ -6,6 +6,7 @@ import * as P from '../stores/pomodoro'
 import { MODE_LABEL, pm, pmSecond, notifyToast } from '../stores/pomodoro'
 import * as T from '../stores/tasks'
 import type { PomodoroMode, PomodoroSettings } from '../../../shared/types'
+import { useKeyCommand } from '../composables/useKeymap'
 
 /**
  * 番茄钟（v3.1）：专注 / 短休息 / 长休息。
@@ -160,37 +161,36 @@ function historyTime(at: number): string {
    快捷键
    ------------------------------------------------------------------ */
 
-function onKeydown(e: KeyboardEvent): void {
-  if (!document.getElementById('view-pomodoro')) return
-  const el = e.target as HTMLElement | null
-  const tag = (el?.tagName || '').toLowerCase()
-  if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button' || el?.isContentEditable) {
-    return
-  }
-  if (e.code === 'Space') {
-    e.preventDefault()
-    P.toggle()
-  } else if (e.key === 'r' || e.key === 'R') {
-    e.preventDefault()
-    P.reset()
-  } else if (e.key === 's' || e.key === 'S') {
-    e.preventDefault()
-    P.skip()
-  } else if (e.key === 'f' || e.key === 'F') {
-    e.preventDefault()
-    void openFull()
-  } else if (e.key === 'p' || e.key === 'P') {
-    e.preventDefault()
-    void openPip()
-  }
-}
+/**
+ * 番茄钟页面内的单键快捷键（空格 / R / S / F / P）。
+ * scope 是 pomodoro：只在本页面挂载时响应，且输入框、按钮上有焦点时让路 ——
+ * 这套判断在派发器里统一做了，这里只声明动作。
+ */
+useKeyCommand('pomodoro.toggle', () => {
+  P.toggle()
+  return true
+})
+useKeyCommand('pomodoro.reset', () => {
+  P.reset()
+  return true
+})
+useKeyCommand('pomodoro.skip', () => {
+  P.skip()
+  return true
+})
+useKeyCommand('pomodoro.fullscreen', () => {
+  void openFull()
+  return true
+})
+useKeyCommand('pomodoro.pip', () => {
+  void openPip()
+  return true
+})
 
 onMounted(() => {
-  document.addEventListener('keydown', onKeydown)
   void T.loadTasks()
 })
 onUnmounted(() => {
-  document.removeEventListener('keydown', onKeydown)
   window.clearTimeout(toastTimer)
 })
 </script>

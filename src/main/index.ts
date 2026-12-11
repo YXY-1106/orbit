@@ -1,5 +1,10 @@
 import { app, BrowserWindow, ipcMain, screen, shell, type Rectangle } from 'electron'
-import { createDetachedNoteWindow, createMainWindow } from './window'
+import {
+  cancelPreparedNoteWindow,
+  createDetachedNoteWindow,
+  createMainWindow,
+  showPreparedNoteWindow
+} from './window'
 import {
   loadSettings,
   saveSettings,
@@ -271,6 +276,24 @@ function registerIpc() {
     const py = typeof y === 'number' && Number.isFinite(y) ? y : undefined
     createDetachedNoteWindow(relPath, px, py)
     return true
+  })
+
+  // 拖拽刚开始就后台创建窗口，让加载时间与拖拽手势重叠；返回窗口 id 供松手时显示
+  ipcMain.handle('window:prepareNote', (_e, rel: unknown) => {
+    const relPath = String(rel ?? '')
+    if (!relPath || !/\.md$/i.test(relPath)) return 0
+    return createDetachedNoteWindow(relPath, undefined, undefined, false).id
+  })
+
+  ipcMain.handle('window:showNote', (_e, id: unknown, x: unknown, y: unknown) => {
+    if (typeof id !== 'number') return false
+    const px = typeof x === 'number' && Number.isFinite(x) ? x : undefined
+    const py = typeof y === 'number' && Number.isFinite(y) ? y : undefined
+    return showPreparedNoteWindow(id, px, py)
+  })
+
+  ipcMain.handle('window:cancelNote', (_e, id: unknown) => {
+    if (typeof id === 'number') cancelPreparedNoteWindow(id)
   })
 
   // 自定义缩放：渲染进程在卡片边缘按下时开始，移动时按屏幕坐标算新 bounds

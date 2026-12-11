@@ -138,6 +138,33 @@ export interface NoteDoc {
   relPath: string
   content: string
   mtimeMs: number
+  /** 源文件是否带 UTF-8 BOM */
+  bom?: boolean
+  /** 源文件换行符；读盘时统一成 \n，写回时按这里还原 */
+  eol?: 'lf' | 'crlf'
+}
+
+/** 写入选项：编码与换行由状态栏控制，默认 UTF-8 + LF */
+export interface NoteWriteOptions {
+  bom?: boolean
+  eol?: 'lf' | 'crlf'
+}
+
+/** 一条历史版本（.orbit/history 下的快照） */
+export interface NoteHistoryEntry {
+  /** 快照 id，就是写入时的时间戳 */
+  id: string
+  /** 生成时间（ms） */
+  at: number
+  /** 快照字节数，列表里显示体积 */
+  bytes: number
+}
+
+/** 读取某个历史版本的结果 */
+export interface NoteHistoryDoc {
+  id: string
+  at: number
+  content: string
 }
 
 /** 新建 / 重命名 / 移动 / 删除统一返回结构 */

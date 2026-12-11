@@ -8,7 +8,14 @@ import { newNoteContent } from '../core/doc/note'
 import { getSessionRoot, hasSessionRoot } from './session'
 import { rememberWrite } from './writeTrack'
 import { resolveAssetRel } from './assets'
-import type { NoteDoc, NoteMutationResult, RecentNote } from '../shared/types'
+import type {
+  NoteDoc,
+  NoteHistoryDoc,
+  NoteHistoryEntry,
+  NoteMutationResult,
+  NoteWriteOptions,
+  RecentNote
+} from '../shared/types'
 import { computeSaveStats } from '../shared/diff'
 
 /** 这些目录不参与笔记操作，既是扫描忽略项也是写入禁区 */
@@ -70,10 +77,25 @@ function joinRel(parentRel: string, name: string): string {
   return parent ? `${parent}/${name}` : name
 }
 
+/** 统一换行：读盘一律给 \n，写回时再按用户选的换行还原 */
+function toLf(text: string): string {
+  return text.replace(/\r\n/g, '\n')
+}
+
+/** 按写入选项还原 BOM 与换行符 */
+function applyEncoding(text: string, opts: NoteWriteOptions): string {
+  const body = opts.eol === 'crlf' ? text.replace(/\n/g, '\r\n') : text
+  return opts.bom ? `\uFEFF${body}` : body
+}
+
 async function readNote(rel: string): Promise<NoteDoc> {
   const abs = relToAbs(rel)
-  const [content, stat] = await Promise.all([fs.readFile(abs, 'utf8'), fs.stat(abs)])
-  return { relPath: rel, content, mtimeMs: stat.mtimeMs }
+  const [buf, stat] = await Promise.all([fs.readFile(abs), fs.stat(abs)])
+  // 检测 BOM 与换行：只用于状态栏展示与下次写回，编辑器里始终看到干净的 \n
+  const bom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf
+  const raw = buf.toString('utf8').replace(/^\uFEFF/, '')
+  const eol: 'lf' | 'crlf' = raw.includes('\r\n') ? 'crlf' : 'lf'
+  return { relPath: rel, content: toLf(raw), mtimeMs: stat.mtimeMs, bom, eol }
 }
 
 /**
@@ -123,15 +145,114 @@ async function recentNotes(limit: number): Promise<RecentNote[]> {
   })
 }
 
-async function writeNote(rel: string, content: string): Promise<NoteMutationResult> {
+/* ------------------------------------------------------------------
+   历史版本：覆盖前把旧内容存到 .orbit/history/<笔记路径>/<时间戳>.md。
+   只保留最近 HISTORY_KEEP 份，两次快照至少间隔 HISTORY_GAP_MS，
+   避免自动保存把历史刷成几十份只差一个字的快照。
+   ------------------------------------------------------------------ */
+const HISTORY_KEEP = 40
+const HISTORY_GAP_MS = 60_000
+
+/** 把笔记相对路径镜像成历史目录；扩展名去掉，非法字符换下划线 */
+function historyDirFor(rel: string): string {
+  const mirror = rel
+    .replace(/\\/g, '/')
+    .replace(/\.md$/i, '')
+    .split('/')
+    .map((seg) => seg.replace(/[\\/:*?"<>|]/g, '_'))
+    .filter(Boolean)
+    .join('/')
+  return join(getSessionRoot(), '.orbit', 'history', mirror)
+}
+
+/** 历史目录下的快照文件名，按时间戳升序 */
+async function historyFiles(dir: string): Promise<string[]> {
+  const names = await fs.readdir(dir).catch(() => [] as string[])
+  return names.filter((n) => /^\d+\.md$/.test(n)).sort()
+}
+
+/**
+ * 覆盖前留一份旧内容。
+ * force=true 用于「恢复历史版本」前先备份当前内容，误点还能退回来。
+ */
+async function snapshotBeforeWrite(rel: string, before: string, force = false): Promise<void> {
+  if (!before.trim()) return
+  const dir = historyDirFor(rel)
+  const files = await historyFiles(dir)
+  const last = files[files.length - 1]
+  if (last) {
+    const lastContent = await fs.readFile(join(dir, last), 'utf8').catch(() => '')
+    if (toLf(lastContent) === before) return
+    if (!force && Date.now() - Number(last.replace(/\.md$/, '')) < HISTORY_GAP_MS) return
+  }
+
+  await fs.mkdir(dir, { recursive: true })
+  let stamp = Date.now()
+  while (await exists(join(dir, `${stamp}.md`))) stamp += 1
+  await fs.writeFile(join(dir, `${stamp}.md`), before, 'utf8')
+
+  const all = await historyFiles(dir)
+  const overflow = all.length - HISTORY_KEEP
+  for (let i = 0; i < overflow; i += 1) {
+    await fs.unlink(join(dir, all[i])).catch(() => undefined)
+  }
+}
+
+async function listHistory(rel: string): Promise<NoteHistoryEntry[]> {
+  const dir = historyDirFor(rel)
+  const files = await historyFiles(dir)
+  const out: NoteHistoryEntry[] = []
+  for (const name of files) {
+    const stat = await fs.stat(join(dir, name)).catch(() => null)
+    if (!stat) continue
+    const id = name.replace(/\.md$/, '')
+    out.push({ id, at: Number(id), bytes: stat.size })
+  }
+  out.sort((a, b) => b.at - a.at)
+  return out
+}
+
+async function readHistory(rel: string, id: string): Promise<NoteHistoryDoc> {
+  if (!/^\d+$/.test(id)) throw new Error('无效版本')
+  const abs = join(historyDirFor(rel), `${id}.md`)
+  const content = await fs.readFile(abs, 'utf8')
+  return { id, at: Number(id), content: toLf(content) }
+}
+
+/** 恢复某个历史版本：先备份当前内容，再把旧版本写回笔记 */
+async function restoreHistory(rel: string, id: string): Promise<NoteMutationResult> {
+  const doc = await readHistory(rel, id)
+  const abs = relToAbs(rel)
+  const currentRaw = await fs.readFile(abs, 'utf8').catch(() => '')
+  const current = toLf(currentRaw.replace(/^\uFEFF/, ''))
+  await snapshotBeforeWrite(rel, current, true)
+
+  const bom = currentRaw.charCodeAt(0) === 0xfeff
+  const eol: 'lf' | 'crlf' = currentRaw.includes('\r\n') ? 'crlf' : 'lf'
+  const out = applyEncoding(doc.content, { bom, eol })
+  await atomicWriteFile(abs, out)
+  rememberWrite(abs, out)
+  return { ok: true, relPath: rel, content: doc.content }
+}
+
+async function writeNote(
+  rel: string,
+  content: string,
+  opts: NoteWriteOptions = {}
+): Promise<NoteMutationResult> {
   const abs = relToAbs(rel)
   // 先读磁盘现状：写回去的内容由编辑器原文决定，不重新排版任何一行，
   // 所以 git / 外部 diff 只会看到真正改过的行。这里只额外算一份统计给状态栏。
-  const before = await fs.readFile(abs, 'utf8').catch(() => '')
-  const stats = computeSaveStats(before, content)
-  await atomicWriteFile(abs, content)
-  // 登记本次写入，watcher 收到事件时据此丢弃回环
-  rememberWrite(abs, content)
+  const beforeRaw = await fs.readFile(abs, 'utf8').catch(() => '')
+  const before = toLf(beforeRaw.replace(/^\uFEFF/, ''))
+  const next = toLf(content)
+  const stats = computeSaveStats(before, next)
+  // 覆盖前留一份历史快照，内容没变时内部会自己跳过
+  await snapshotBeforeWrite(rel, before).catch(() => undefined)
+  const out = applyEncoding(next, opts)
+  await atomicWriteFile(abs, out)
+  // 登记本次写入，watcher 收到事件时据此丢弃回环（存的是磁盘上的原始串）
+  rememberWrite(abs, out)
   return { ok: true, relPath: rel, stats }
 }
 
@@ -355,9 +476,38 @@ export function registerNotesIpc(): void {
     }
   })
 
-  ipcMain.handle('notes:write', async (_e, rel: unknown, content: unknown) => {
+  ipcMain.handle('notes:write', async (_e, rel: unknown, content: unknown, opts: unknown) => {
     try {
-      return await writeNote(String(rel ?? ''), String(content ?? ''))
+      const raw = (opts ?? {}) as { bom?: unknown; eol?: unknown }
+      const eol = raw.eol === 'crlf' ? 'crlf' : 'lf'
+      return await writeNote(String(rel ?? ''), String(content ?? ''), {
+        bom: raw.bom === true,
+        eol
+      })
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:history:list', async (_e, rel: unknown) => {
+    try {
+      return { ok: true, entries: await listHistory(String(rel ?? '')) }
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:history:read', async (_e, rel: unknown, id: unknown) => {
+    try {
+      return { ok: true, doc: await readHistory(String(rel ?? ''), String(id ?? '')) }
+    } catch (err) {
+      return fail(err)
+    }
+  })
+
+  ipcMain.handle('notes:history:restore', async (_e, rel: unknown, id: unknown) => {
+    try {
+      return await restoreHistory(String(rel ?? ''), String(id ?? ''))
     } catch (err) {
       return fail(err)
     }

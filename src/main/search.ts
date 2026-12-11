@@ -1,7 +1,7 @@
 import MiniSearch from 'minisearch'
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import { scanWorkspace } from '../core/workspace/scan'
 import { getSessionRoot } from './session'
 import type { SearchHit, WorkspaceNode } from '../shared/types'
@@ -23,6 +23,27 @@ const docs = new Map<string, IndexedDoc>()
 const backlinks = new Map<string, Set<string>>()
 /** 重建时自增，防止旧的一次重建覆盖新工作区的索引 */
 let buildToken = 0
+
+/** 索引分片大小：每批约 50 篇，实测每片约 100ms，批间让出事件循环 */
+const BUILD_CHUNK = 50
+
+/**
+ * 索引是否可用于搜索/反链。
+ * 分片重建期间置 false：此时 mini 里只有部分文档，返回半套结果比返回空更误导。
+ */
+let indexReady = false
+
+/** 就绪状态变化时广播给所有窗口（含派生窗口），渲染层据此刷新反链与搜索提示 */
+function broadcastReady(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    win.webContents.send('search:ready', indexReady)
+  }
+}
+
+/** 供 IPC 查询当前索引状态 */
+export function isIndexReady(): boolean {
+  return indexReady
+}
 
 function titleOf(relPath: string): string {
   const name = relPath.split('/').pop() ?? relPath
@@ -49,13 +70,39 @@ function createIndex(): MiniSearch<IndexedDoc> {
   })
 }
 
+/**
+ * 收集一篇笔记里指向其它笔记的链接目标（标题小写，不含 .md）。
+ * 两种写法都认：
+ * - 标准 Markdown 链接 `[标题](路径/标题.md)`，这是 Orbit 自己写入的格式；
+ * - 旧的 `[[标题]]` 双链，兼容早期笔记与外部工具。
+ * 外链、图片、锚点链接不算双链。
+ */
 function collectLinks(content: string): string[] {
   const out: string[] = []
-  const re = /\[\[([^\]|#\n]+)(?:[|#][^\]\n]*)?\]\]/g
+  const seen = new Set<string>()
+
+  const push = (raw: string): void => {
+    const base = raw.split('/').pop() ?? raw
+    const target = base.trim().replace(/\.md$/i, '').toLowerCase()
+    if (!target || seen.has(target)) return
+    seen.add(target)
+    out.push(target)
+  }
+
+  const wiki = /\[\[([^\]|#\n]+)(?:[|#][^\]\n]*)?\]\]/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(content)) !== null) {
-    const target = m[1].trim().replace(/\.md$/i, '').toLowerCase()
-    if (target) out.push(target)
+  while ((m = wiki.exec(content)) !== null) push(m[1])
+
+  // 前面不能是 !（排除图片），目标必须以 .md 结尾
+  const md = /(?<!!)\[[^\]\n]*\]\(\s*<?([^)>\s]+?\.md)(?:#[^)>\s]*)?>?\s*\)/gi
+  while ((m = md.exec(content)) !== null) {
+    let target = m[1]
+    try {
+      target = decodeURIComponent(target)
+    } catch {
+      // 编码不合法就按原文处理
+    }
+    push(target)
   }
   return out
 }
@@ -89,9 +136,25 @@ function flattenMarkdown(nodes: WorkspaceNode[]): string[] {
   return out
 }
 
-/** 打开工作区时重建索引（后台执行，界面不必等） */
+/** 一次让出事件循环，给 IPC 回复和界面输入留出处理窗口 */
+function yieldToLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+/**
+ * 打开工作区时重建索引（后台执行，界面不必等）。
+ *
+ * 读文件本身就是异步的，真正会卡住主进程的是同步的 addAll：实测 1523 篇要 3.5s，
+ * 期间所有 IPC 都排不上队（settings.get 曾被卡 2.6s）。这里把建索引切成每批 50 篇，
+ * 批间 setImmediate 让出事件循环：总耗时几乎不变，但每次只占用约 100ms。
+ *
+ * 分片期间 indexReady 为 false，搜索/反链返回空；全部建完后广播就绪让界面刷新。
+ */
 export async function rebuildSearchIndex(root: string, tree: WorkspaceNode[]): Promise<void> {
   const token = ++buildToken
+  indexReady = false
+  broadcastReady()
+
   const files = flattenMarkdown(tree)
   const next = new Map<string, IndexedDoc>()
 
@@ -103,15 +166,32 @@ export async function rebuildSearchIndex(root: string, tree: WorkspaceNode[]): P
     })
   )
 
+  // 读文件期间可能已经切了工作区：旧任务直接退出，不能覆盖新索引
   if (token !== buildToken) return
 
   docs.clear()
   backlinks.clear()
-  for (const doc of next.values()) docs.set(doc.id, doc)
-
   mini = createIndex()
-  mini.addAll([...docs.values()])
-  for (const doc of docs.values()) addBacklinks(doc)
+
+  const all = [...next.values()]
+  let built = 0
+  for (let i = 0; i < all.length; i += BUILD_CHUNK) {
+    // 每片开始前再校验一次，切换工作区时尽快停下
+    if (token !== buildToken) return
+    const batch = all.slice(i, i + BUILD_CHUNK)
+    mini.addAll(batch)
+    for (const doc of batch) {
+      docs.set(doc.id, doc)
+      addBacklinks(doc)
+    }
+    built += batch.length
+    if (built < all.length) await yieldToLoop()
+  }
+
+  // 最后一批可能不足 50 篇；中途被新工作区打断时上面的 token 校验已经退出
+  if (token !== buildToken) return
+  indexReady = true
+  broadcastReady()
 }
 
 /** 单个文件写入/外部改动后增量更新 */
@@ -206,9 +286,14 @@ export function registerSearchIpc(): void {
     }
   })
 
+  /** 索引就绪状态：渲染层据此显示「索引准备中」而不是静默空结果 */
+  ipcMain.handle('search:status', () => isIndexReady())
+
   ipcMain.handle('search:query', (_e, query: unknown, limit: unknown) => {
     try {
       getSessionRoot()
+      // 分片重建期间 mini 只有部分文档，返回半成品会让用户误以为笔记不存在
+      if (!isIndexReady()) return []
       return searchNotes(String(query ?? ''), typeof limit === 'number' ? limit : 30)
     } catch {
       return []
@@ -218,6 +303,7 @@ export function registerSearchIpc(): void {
   ipcMain.handle('search:backlinks', (_e, title: unknown) => {
     try {
       getSessionRoot()
+      if (!isIndexReady()) return []
       return backlinksFor(String(title ?? ''))
     } catch {
       return []
