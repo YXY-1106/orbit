@@ -284,8 +284,25 @@ const groupStats = computed(() => {
   }
 })
 
-/** 距今天数（详情卡片用） */
+/** 距今天数（详情卡片用）：负数表示已过 */
 const selectedDays = computed(() => daysUntil(selected.value?.exam))
+
+/**
+ * 目标日期卡片的倒计时视图。
+ * 未到 → 「还有 xx 天」，已过 → 「已过 xx 天」，当天算「还有 0 天」。
+ * tone 按剩余天数分档，越临近越暖，用颜色提醒剩余时间。
+ */
+function countdownView(d: number | null): { prefix: string; num: string; unit: string; tone: string } {
+  if (d === null) return { prefix: '', num: '—', unit: '', tone: 'none' }
+  if (d < 0) return { prefix: '已过', num: String(Math.abs(d)), unit: '天', tone: 'past' }
+  if (d <= 6) return { prefix: '还有', num: String(d), unit: '天', tone: 'urgent' }
+  if (d <= 29) return { prefix: '还有', num: String(d), unit: '天', tone: 'near' }
+  if (d <= 89) return { prefix: '还有', num: String(d), unit: '天', tone: 'soon' }
+  if (d <= 179) return { prefix: '还有', num: String(d), unit: '天', tone: 'mid' }
+  return { prefix: '还有', num: String(d), unit: '天', tone: 'far' }
+}
+
+const countdown = computed(() => countdownView(selectedDays.value))
 
 /** 分组的子节点需要 childrenOf，单独包一层避免模板里到处写 store 调用 */
 function childrenOf(parentId: string | null): GoalNode[] {
@@ -1379,10 +1396,19 @@ onUnmounted(() => {
                 class="sd-dp"
                 placeholder="未设日期"
               />
-              <div v-else class="val">{{ selected.exam || '—' }}</div>
-              <div class="sub">
-                {{ selectedDays === null ? '未设目标日期' : `距今 ${selectedDays} 天` }}
-              </div>
+              <template v-else>
+                <div class="val cd-val" :class="`cd-${countdown.tone}`">
+                  <template v-if="countdown.tone === 'none'">
+                    {{ countdown.num }}
+                  </template>
+                  <template v-else>
+                    <span class="pre">{{ countdown.prefix }}</span>
+                    <span class="n">{{ countdown.num }}</span>
+                    <span class="unit">{{ countdown.unit }}</span>
+                  </template>
+                </div>
+                <div class="sub cd-date">{{ selected.exam || '在详情里设置目标日期' }}</div>
+              </template>
             </div>
             <div class="sd-card na">
               <div class="cap">覆盖度<span class="chip">v2.2</span></div>
@@ -1414,18 +1440,6 @@ onUnmounted(() => {
             <p v-else class="sd-note" :class="{ empty: !selected.note }">
               {{ selected.note || '还没有备注' }}
             </p>
-          </div>
-
-          <div class="sd-sec">
-            <h3>
-              倒数日
-              <span class="more" @click="emit('navigate', 'countdowns')">查看全部 ›</span>
-            </h3>
-            <div class="cd-line">
-              <span class="n">{{ daysText(selected.exam).num }}</span>
-              <span class="u">{{ daysText(selected.exam).unit }}</span>
-              <span class="p">{{ selected.exam || '在详情里设置目标日期后显示' }}</span>
-            </div>
           </div>
 
           <div v-if="modalError" class="err">{{ modalError }}</div>
@@ -2448,6 +2462,46 @@ onUnmounted(() => {
 /* 卡片里的日期选择器：只留间距，高度由组件的 size="sm" 负责 */
 .sd-card .sd-dp {
   margin-top: 8px;
+}
+
+/* 目标日期卡片：天数是主角，日期退到副行 */
+.sd-card .cd-val {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-family: var(--font-sans);
+  letter-spacing: 0;
+}
+
+.sd-card .cd-val .pre,
+.sd-card .cd-val .unit {
+  font-size: 14px;
+}
+
+.sd-card .cd-val .n {
+  font-family: var(--font-mono);
+  font-size: 30px;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+
+.sd-card .cd-val.cd-none {
+  font-size: 21px;
+  color: var(--ink-4);
+}
+
+.sd-card .cd-val.cd-past { color: var(--cd-past); }
+.sd-card .cd-val.cd-far { color: var(--cd-far); }
+.sd-card .cd-val.cd-mid { color: var(--cd-mid); }
+.sd-card .cd-val.cd-soon { color: var(--cd-soon); }
+.sd-card .cd-val.cd-near { color: var(--cd-near); }
+.sd-card .cd-val.cd-urgent { color: var(--cd-urgent); }
+
+.sd-card .cd-date {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
 }
 
 /* 备注输入：默认透明，聚焦才显出边框与底色 */

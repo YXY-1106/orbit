@@ -28,6 +28,15 @@
   /* 破坏性操作的文字色（菜单项、弹窗按钮）：比 --danger 深一档，白底上更稳 */
   --danger-ink: #c62828;
 
+  /* 目标日期倒计时分档色（用户要求的彩色例外，其余界面仍保持单色）：
+     已过 → 冷灰；≥180 天 → 灰蓝；90–179 → 蓝；30–89 → 琥珀；7–29 → 橙；≤6 → 红 */
+  --cd-past: #8a94a3;
+  --cd-far: #6b7f96;
+  --cd-mid: #3f7c9e;
+  --cd-soon: #a67c22;
+  --cd-near: #cf6a1f;
+  --cd-urgent: #c62828;
+
   --radius: 15px;
   --radius-sm: 8px;
 
@@ -98,6 +107,14 @@ html[data-density='loose'] {
   --danger-hover: #c0392b;
   /* 深色底上深红读不清，沿用亮一档的 --danger */
   --danger-ink: #e74c3c;
+
+  /* 倒计时分档色：深色底用亮一档，保证可读性 */
+  --cd-past: #7a7a7a;
+  --cd-far: #8fa0b5;
+  --cd-mid: #72b3d8;
+  --cd-soon: #e0b35c;
+  --cd-near: #f09452;
+  --cd-urgent: #f26d5e;
 }
 
 * {
