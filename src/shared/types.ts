@@ -99,6 +99,37 @@ export interface AutoLaunchState {
   tip: string
 }
 
+/** 文件关联（系统「打开方式」）的真实状态；设置页据此显示开关与说明 */
+export interface FileAssocState {
+  /** 当前系统能否由应用自己写注册表（目前只有 Windows） */
+  supported: boolean
+  /** 是否已把 Orbit 写进 .md / .markdown 的「打开方式」 */
+  registered: boolean
+  tip: string
+}
+
+/**
+ * 系统「打开方式」带进来的一篇笔记。
+ *
+ * 主进程已经把它所在的文件夹处理成工作区，渲染层只需要按 relPath 打开；
+ * 文件夹还不是工作区时返回 needsClaim，由界面走认领确认（绝不擅自往
+ * 用户目录里写 .orbit 标记）。
+ */
+export interface OpenFileRequest {
+  /** 绝对路径：认领确认后用它换算工作区相对路径 */
+  path: string
+  /** 所在文件夹已是工作区，直接按相对路径打开 */
+  relPath?: string
+  /** 所在文件夹还不是工作区，需要用户确认认领 */
+  needsClaim?: boolean
+  /** 待认领的目录（绝对路径） */
+  root?: string
+  /** 待认领目录的名字，给确认框显示 */
+  dirName?: string
+  /** 打不开时的原因 */
+  error?: string
+}
+
 export type WorkspaceNodeType = 'dir' | 'file'
 
 /** 工作区目录树节点，relPath 用 / 分隔，仅用于展示与排序，不是身份 */
@@ -123,6 +154,11 @@ export interface WorkspaceStartup {
   last: string | null
   skipPrompt: boolean
   defaultDir: string
+  /**
+   * 这次启动是「打开方式」带进来的文件（双击 .md / 右键 → 打开方式）。
+   * 有值时界面不再恢复上次位置，直接打开这篇笔记。
+   */
+  openFile?: OpenFileRequest | null
 }
 
 export interface OpenWorkspaceResult {

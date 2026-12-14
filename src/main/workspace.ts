@@ -28,6 +28,21 @@ import type {
 /** 当前工作区。null 表示用户还没选，界面进入空状态 */
 let current: WorkspaceState | null = null
 
+/**
+ * 启动文件的处理钩子，由主进程入口注入。
+ * 放在这里而不是直接 import openFile：openFile 反过来要用 openWorkspace，
+ * 两个模块互相 import 会让打包后的初始化顺序变得不可预测。
+ */
+let startupFileHook:
+  | (() => Promise<{ request: OpenFileRequest; opened: WorkspaceState | null } | null>)
+  | null = null
+
+export function setStartupFileHook(
+  fn: (() => Promise<{ request: OpenFileRequest; opened: WorkspaceState | null } | null>) | null
+): void {
+  startupFileHook = fn
+}
+
 /** 上一次广播的目录树（JSON），用来避免每次保存都重发一遍树 */
 let lastTreeJson = ''
 
@@ -281,7 +296,24 @@ export async function getStartupState(skipOpen = false): Promise<WorkspaceStartu
   // 派生窗口（拖出的笔记窗口）只需要 settings 里的 last/recent 等字段，
   // 绝不能在这里再 openWorkspace：那会重扫整棵目录树、重建全文索引、重启 watcher，
   // 在几千篇笔记的工作区里每次拖标签都要等好几秒。
-  if (!skipOpen && s.skipWorkspacePrompt && s.lastWorkspace) {
+  if (skipOpen) return base
+
+  // 系统「打开方式」带进来的文件优先于「上次的工作区」：
+  // 用户双击的是那篇笔记，把它所在的文件夹当工作区打开，再让界面定位到它。
+  const hooked = startupFileHook ? await startupFileHook() : null
+  if (hooked) {
+    const next = loadSettings()
+    return {
+      opened: hooked.opened,
+      recent: next.recentWorkspaces,
+      last: next.lastWorkspace,
+      skipPrompt: base.skipPrompt,
+      defaultDir: base.defaultDir,
+      openFile: hooked.request
+    }
+  }
+
+  if (s.skipWorkspacePrompt && s.lastWorkspace) {
     const result = await openWorkspace(s.lastWorkspace, false)
     if (result.ok && result.state) {
       return { ...base, opened: result.state, recent: result.recent ?? base.recent }

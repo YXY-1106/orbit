@@ -11,7 +11,12 @@ import vue from '@vitejs/plugin-vue'
 const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')) as {
   version: string
 }
-const BUILD_DATE = new Date().toISOString().slice(0, 10)
+/** 按本地时区取 YYYY-MM-DD；toISOString() 是 UTC，北京时间早上 8 点前会算成前一天 */
+function localDate(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+const BUILD_DATE = localDate(new Date())
 
 export default defineConfig({
   main: {
