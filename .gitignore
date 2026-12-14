@@ -1,6 +1,7 @@
 node_modules/
 out/
 dist/
+dist-rebuild/
 *.log
 .tmp-*/
 .DS_Store

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
+/** 版本号与构建日期由构建期从 package.json 注入，改版本只需改 package.json */
+const appVersion = __APP_VERSION__
+const buildDate = __BUILD_DATE__
+
 /** 左侧导航：一项对应一块独立面板，不再把所有设置堆在一页里滚动定位 */
 interface SettingsPane {
   group: string
@@ -974,7 +978,7 @@ function openDevTools(): void {
       <h2>版本与数据</h2>
       <div class="srow">
         <div class="sk">版本</div>
-        <div class="sv version">v1.1.0 · 构建 2026-12-10</div>
+        <div class="sv version">v{{ appVersion }} · 构建 {{ buildDate }}</div>
       </div>
     </div>
     </section>
