@@ -1,108 +1,96 @@
-import { app, Tray, Menu, BrowserWindow, nativeImage } from 'electron'
-import path from 'path'
+import { Menu, Tray, nativeImage, type NativeImage } from 'electron'
+import { existsSync } from 'fs'
+import { join } from 'path'
+
+/**
+ * 托盘图标尺寸。
+ * Windows 任务栏的托盘区按 16 逻辑像素画图，给 2 倍图交给系统缩，
+ * 高 DPI（125% / 150%）下才不会糊成一团。macOS 的菜单栏更矮，18 就够。
+ */
+const TRAY_ICON_SIZE = process.platform === 'darwin' ? 18 : 32
 
 let tray: Tray | null = null
 
+/** 托盘要回调主进程的动作；托盘模块自己不认识主窗口，避免循环依赖 */
+export interface TrayActions {
+  /** 点击托盘图标 / 菜单里的「打开 Orbit」 */
+  onShow: () => void
+  /** 菜单里的「退出 Orbit」 */
+  onQuit: () => void
+}
+
 /**
- * 创建系统托盘图标。
+ * 找一张能当托盘图标的图。
  *
- * 图标路径：resources/tray-icon.png
- * 托盘菜单包含：
- * - 打开 Orbit（点击后恢复窗口并显示）
- * - 退出 Orbit（退出应用）
+ * 优先用应用图标 icon.png（256×256，缩放后边缘干净），
+ * tray-icon.png 只作兜底。开发环境从项目根的 resources 读，
+ * 打包后由 electron-builder 的 extraResources 落到 resourcesPath 根下。
  */
-export function createTray(): void {
-  // 尝试从多个位置加载图标
-  let iconPath = ''
+function resolveIcon(): NativeImage | null {
+  const candidates = [
+    join(__dirname, '../../resources/icon.png'),
+    join(process.resourcesPath, 'icon.png'),
+    join(__dirname, '../../resources/tray-icon.png'),
+    join(process.resourcesPath, 'tray-icon.png')
+  ]
 
-  // 开发环境：从 resources 目录加载
-  const devIconPath = path.join(__dirname, '../../resources/tray-icon.png')
-  // 生产环境：从打包后的 resources 目录加载
-  const prodIconPath = path.join(process.resourcesPath, 'tray-icon.png')
+  for (const candidate of candidates) {
+    if (!candidate || !existsSync(candidate)) continue
+    const image = nativeImage.createFromPath(candidate)
+    if (image.isEmpty()) continue
+    return image.resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE, quality: 'best' })
+  }
+  return null
+}
 
-  if (devIconPath && require('fs').existsSync(devIconPath)) {
-    iconPath = devIconPath
-  } else if (prodIconPath && require('fs').existsSync(prodIconPath)) {
-    iconPath = prodIconPath
-  } else {
+/**
+ * 创建系统托盘图标（幂等：已经存在就直接返回 true）。
+ *
+ * @returns 是否可用。返回 false 时调用方绝不能把窗口藏起来 ——
+ *          托盘是唯一入口，图标起不来就没有任何办法把窗口找回来。
+ */
+export function createTray(actions: TrayActions): boolean {
+  if (hasTray()) return true
+
+  const icon = resolveIcon()
+  if (!icon) {
     console.warn('托盘图标未找到，跳过托盘创建')
-    return
+    return false
   }
 
-  // 使用 nativeImage 加载图标
-  const trayImage = nativeImage.createFromPath(iconPath)
+  const instance = new Tray(icon)
+  instance.setToolTip('Orbit')
 
-  tray = new Tray(trayImage)
-  console.log('Tray created:', tray)
-
-  // 构建托盘菜单
   const contextMenu = Menu.buildFromTemplate([
-    {
-      label: '打开 Orbit',
-      click: () => {
-        console.log('打开 Orbit 被点击')
-        const windows = BrowserWindow.getAllWindows()
-        if (windows.length > 0) {
-          const win = windows[0]
-          if (win.isMinimized()) {
-            win.restore()
-          }
-          win.focus()
-        }
-      }
-    },
-    { type: 'separator' as const },
-    {
-      label: '退出 Orbit',
-      click: () => {
-        console.log('退出 Orbit 被点击')
-        // 退出应用
-        app.quit()
-      }
-    }
+    { label: '打开 Orbit', click: () => actions.onShow() },
+    { type: 'separator' },
+    { label: '退出 Orbit', click: () => actions.onQuit() }
   ])
+  instance.setContextMenu(contextMenu)
 
-  tray.setContextMenu(contextMenu)
-  console.log('Menu set, contextMenu:', contextMenu)
-
-  // 在 macOS 上设置工具提示
-  if (process.platform === 'darwin') {
+  // Windows / Linux：左键单击直接唤回窗口，右键才弹菜单。
+  // macOS 的惯例是单击即弹菜单，不再额外抢 click。
+  if (process.platform !== 'darwin') {
+    instance.on('click', () => actions.onShow())
+    instance.on('double-click', () => actions.onShow())
+  } else {
     // Electron 45 起 Tray 类型不再声明这个方法，运行时存在才调用
-    ;(tray as unknown as { setHighlightMode?: (mode: string) => void }).setHighlightMode?.('always')
+    ;(instance as unknown as { setHighlightMode?: (mode: string) => void }).setHighlightMode?.(
+      'always'
+    )
   }
 
-  // 点击托盘图标恢复窗口（Windows/Linux）
-  tray.on('click', () => {
-    console.log('Tray clicked')
-    const windows = BrowserWindow.getAllWindows()
-    if (windows.length > 0) {
-      const win = windows[0]
-      if (win.isMinimized()) {
-        win.restore()
-      }
-      win.focus()
-    }
-  })
-
-  tray.on('right-click', () => {
-    console.log('Tray right-clicked')
-    tray?.popUpContextMenu(contextMenu)
-  })
+  tray = instance
+  return true
 }
 
-/**
- * 获取托盘实例（用于调试或后续操作）
- */
-export function getTray(): Tray | null {
-  return tray
+/** 托盘是否真的可用（图标是否还活着） */
+export function hasTray(): boolean {
+  return !!tray && !tray.isDestroyed()
 }
 
-/**
- * 销毁托盘（应用退出时）
- */
+/** 销毁托盘（退出应用、或关闭行为改回「退出应用」时） */
 export function destroyTray(): void {
-  if (tray) {
-    tray.destroy()
-    tray = null
-  }
+  if (tray && !tray.isDestroyed()) tray.destroy()
+  tray = null
 }

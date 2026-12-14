@@ -1,4 +1,5 @@
 import { execFile } from 'child_process'
+import { join } from 'path'
 import { app } from 'electron'
 import type { FileAssocState } from '../shared/types'
 
@@ -25,10 +26,16 @@ const CLASSES = 'HKCU\\Software\\Classes'
 /** 显示在「打开方式」里的类型名 */
 const TYPE_NAME = 'Orbit 笔记'
 
+/**
+ * reg.exe 的绝对路径。
+ * 不走 PATH 查：PATH 里被塞了同名程序时，写注册表这种操作不该交给它。
+ */
+const REG_EXE = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+
 /** 调 reg.exe 执行一条命令；返回是否成功（退出码 0）与输出，失败不抛错 */
 function reg(args: string[]): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
-    execFile('reg.exe', args, { windowsHide: true }, (err, stdout) => {
+    execFile(REG_EXE, args, { windowsHide: true }, (err, stdout) => {
       resolve({ ok: !err, out: String(stdout ?? '') })
     })
   })
@@ -89,8 +96,12 @@ async function register(): Promise<void> {
   await add([`${CLASSES}\\${PROGID}\\shell\\open\\command`, '/ve', '/d', command])
 
   for (const ext of EXTS) {
-    // REG_NONE 空值即可：Windows 只关心这个 ProgID 出现在列表里
-    await add([`${CLASSES}\\.${ext}\\OpenWithProgids`, '/v', PROGID, '/t', 'REG_NONE'])
+    // REG_NONE 空值即可：Windows 只关心这个 ProgID 出现在列表里。
+    // 个别系统上 reg.exe 对 /t REG_NONE 的参数校验不一致，失败就退回空的 REG_SZ，
+    // 两种写法资源管理器都认。
+    const key = `${CLASSES}\\.${ext}\\OpenWithProgids`
+    const none = await reg(['add', key, '/v', PROGID, '/t', 'REG_NONE', '/f'])
+    if (!none.ok) await add([key, '/v', PROGID, '/d', ''])
 
     // 只在没有默认程序时补默认值：有的话说明用户已经选了别的软件，不去抢
     const current = await reg(['query', `${CLASSES}\\.${ext}`, '/ve'])

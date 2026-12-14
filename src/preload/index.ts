@@ -6,6 +6,7 @@ import type {
   CountdownsFile,
   DirCheckResult,
   ExternalNoteChange,
+  FileAssocState,
   GoalsFile,
   GoalsSnapshot,
   LabelsFile,
@@ -14,6 +15,7 @@ import type {
   NoteHistoryEntry,
   NoteMutationResult,
   NoteWriteOptions,
+  OpenFileRequest,
   OpenWorkspaceResult,
   PomodoroData,
   PomodoroPipAction,
@@ -36,6 +38,7 @@ export type {
   CountdownsFile,
   DirCheckResult,
   ExternalNoteChange,
+  FileAssocState,
   GoalsFile,
   GoalsSnapshot,
   LabelsFile,
@@ -44,6 +47,7 @@ export type {
   NoteHistoryEntry,
   NoteMutationResult,
   NoteWriteOptions,
+  OpenFileRequest,
   OpenWorkspaceResult,
   PomodoroData,
   PomodoroPipAction,
@@ -319,7 +323,26 @@ const api = {
     /** 打开外部链接（仅 http/https，主进程会再校验一次） */
     openExternal: (url: string): Promise<void> => ipcRenderer.invoke('app:openExternal', url),
     /** 打开 / 关闭当前窗口的开发者工具（等同全局快捷键 Ctrl+Shift+F12） */
-    toggleDevTools: (): Promise<void> => ipcRenderer.invoke('app:toggleDevTools')
+    toggleDevTools: (): Promise<void> => ipcRenderer.invoke('app:toggleDevTools'),
+
+    /**
+     * 系统「打开方式」带进来的笔记（Orbit 已在运行时双击 .md）。
+     * 冷启动那一次不走这里，而是随 workspace:startup 的 openFile 一起返回。
+     */
+    onOpenFile: (cb: (req: OpenFileRequest) => void): (() => void) => {
+      const handler = (_e: unknown, req: OpenFileRequest) => cb(req)
+      ipcRenderer.on('app:open-file', handler)
+      return () => ipcRenderer.removeListener('app:open-file', handler)
+    },
+    /** 渲染层挂载完成：主进程据此补发早到的「打开方式」文件 */
+    ready: (): void => ipcRenderer.send('app:renderer-ready'),
+
+    /** 文件关联（Windows「打开方式」）：状态查注册表，开关写注册表 */
+    fileAssoc: {
+      state: (): Promise<FileAssocState> => ipcRenderer.invoke('fileAssoc:state'),
+      set: (enabled: boolean): Promise<FileAssocState> =>
+        ipcRenderer.invoke('fileAssoc:set', enabled)
+    }
   },
 
   /** 清单（v3.0）：工作区 meta/tasks.json，整份读写 */

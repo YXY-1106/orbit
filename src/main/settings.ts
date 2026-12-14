@@ -25,7 +25,10 @@ function defaultWorkspaceDir(): string {
 
 function defaults(): AppSettings {
   return {
-    closeBehavior: 'minimize',
+    // 默认点 ✕ 就退出：这是绝大多数桌面应用的行为。
+    // 反过来（默认最小化到托盘）会让第一次装的人点 ✕ 之后找不到窗口，
+    // 想退出还得先去托盘图标里翻，属于"自定义配置"才该有的样子。
+    closeBehavior: 'quit',
     sidebarCollapsed: false,
     // 面板宽度默认值与渲染层共用 shared/layout，改造前后的外观保持一致
     sidebarWidth: LAYOUT_DEFAULTS.sidebarWidth,

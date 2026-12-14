@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { promises as fs } from 'fs'
 import { dirname, extname, relative, resolve, sep } from 'path'
-import { openWorkspace } from './workspace'
+import { openWorkspace, getCurrentWorkspace } from './workspace'
 import type { OpenFileRequest, WorkspaceState } from '../shared/types'
 
 /**
@@ -39,6 +39,21 @@ function toRel(root: string, abs: string): string {
   return relative(root, abs).split(sep).join('/')
 }
 
+/** 比较目录时统一成小写、正斜杠，Windows 盘符与分隔符都不固定 */
+function normPath(p: string): string {
+  return resolve(p)
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+}
+
+/** abs 是否落在 root 目录里（含任意深度的子目录） */
+function isInside(root: string, abs: string): boolean {
+  const r = normPath(root)
+  const a = normPath(abs)
+  return a === r || a.startsWith(`${r}/`)
+}
+
 /** 把「打开这个文件」翻译成「打开这个工作区 + 这篇笔记」 */
 async function resolveRequest(
   abs: string
@@ -49,6 +64,14 @@ async function resolveRequest(
   }
 
   const dir = dirname(abs)
+
+  // 文件本来就在当前工作区里（最常见：一边写一边双击预览）：
+  // 直接给相对路径，不重扫目录树、不重建索引，双击就是瞬间切标签
+  const current = getCurrentWorkspace()
+  if (current && isInside(current.root, abs)) {
+    return { request: { path: abs, relPath: toRel(current.root, abs) }, opened: current }
+  }
+
   const res = await openWorkspace(dir, false)
   if (!res.ok) {
     // 目录不是工作区：只把路径带回去，写标记要等用户在确认框里点确定

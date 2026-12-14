@@ -37,7 +37,7 @@ import {
   useKeyCommand
 } from './composables/useKeymap'
 import { applyDefaultMode, notes, openNote, resetNotes } from './stores/notes'
-import type { OpenWorkspaceResult } from '../../shared/types'
+import type { OpenFileRequest, OpenWorkspaceResult } from '../../shared/types'
 import type { KeybindingAction } from '../../shared/keybindings'
 
 /**
@@ -85,6 +85,11 @@ type ModalMode = 'startup' | 'switch' | 'create' | 'claim'
 const modal = ref<ModalMode | null>(null)
 /** 待认领的目录：所选文件夹还没有 .orbit 标记 */
 const claim = ref<{ root: string; dirName: string } | null>(null)
+/**
+ * 「打开方式」带来、但所在目录还不是工作区的文件（绝对路径）。
+ * 用户确认认领后，工作区一打开就把它接着打开。
+ */
+const pendingFile = ref<string | null>(null)
 const busy = ref(false)
 const error = ref('')
 
@@ -92,6 +97,7 @@ let offMaximized: (() => void) | null = null
 let offWorkspace: (() => void) | null = null
 let offConfig: (() => void) | null = null
 let offPipAction: (() => void) | null = null
+let offOpenFile: (() => void) | null = null
 
 onMounted(async () => {
   // 先把默认排版写进 DOM，避免打开工作区前闪一下默认样式
@@ -197,8 +203,18 @@ onMounted(async () => {
     // 位置跟踪从这一刻开始：之后每次切模块 / 换笔记 / 挪光标都会节流落盘
     startSessionTracking()
 
+    // 系统「打开方式」带进来的文件：工作区已由主进程按文件所在目录打开，
+    // 这里不再恢复上次位置，直接定位到那篇笔记（可能先要确认认领目录）。
+    // 放在 startSessionTracking 之后，这次跳转本身才会被记进会话位置。
+    if (startup.openFile) await handleOpenFileRequest(startup.openFile)
+
     // 主进程切换工作区后广播，保证多窗口/后续派生视图看到同一份状态
     offWorkspace = window.orbit.workspace.onChanged((s) => applyWorkspaceState(s))
+
+    // Orbit 已经在跑时再双击 .md：主进程把解析结果推过来，走同一套处理
+    offOpenFile = window.orbit.app.onOpenFile((req) => {
+      void handleOpenFileRequest(req)
+    })
   } catch (err) {
     // 启动失败时退回选择弹窗，让用户还能手动打开工作区
     console.warn('启动流程失败', err)
@@ -206,6 +222,9 @@ onMounted(async () => {
     if (!modal.value) modal.value = 'startup'
   } finally {
     endWorkspaceLoading()
+    // 告诉主进程「界面已就绪」：早于挂载到达的「打开方式」文件会在这之后补发。
+    // 独立笔记窗口不接「打开方式」，别让它把排队的文件领走
+    if (!isDetached) window.orbit.app.ready()
   }
 })
 
@@ -214,6 +233,7 @@ onUnmounted(() => {
   offWorkspace?.()
   offConfig?.()
   offPipAction?.()
+  offOpenFile?.()
   document.removeEventListener('wheel', onFontWheel, { capture: true })
   if (zoomHintTimer) clearTimeout(zoomHintTimer)
   stopSearchIndexTracking()
@@ -277,6 +297,8 @@ function closeModal() {
   if (busy.value) return
   modal.value = null
   claim.value = null
+  // 取消认领时一并丢掉排队中的文件，避免下次认领别的目录时被带出来
+  pendingFile.value = null
   error.value = ''
 }
 
@@ -396,7 +418,78 @@ async function openDefault() {
 }
 
 function confirmClaim() {
-  if (claim.value) openPath(claim.value.root, true)
+  const root = claim.value?.root
+  if (!root) return
+  // 认领完成后要接着打开「打开方式」带来的那篇笔记，所以这里不能只 fire-and-forget；
+  // 旧根目录一并带上，用来判断要不要清空上一个工作区的标签
+  const prevRoot = workspace.root
+  void openPath(root, true).then(() => openPendingFile(prevRoot))
+}
+
+/**
+ * 打开「打开方式」带来的文件。
+ *
+ * 主进程已经把文件所在目录处理成工作区（成功时）或带回待认领信息（目录还没有
+ * .orbit 标记）。这里只负责：认领 → 同步状态 → 切到笔记模块 → 打开这篇。
+ */
+async function handleOpenFileRequest(req: OpenFileRequest): Promise<void> {
+  if (req.needsClaim && req.root) {
+    pendingFile.value = req.path
+    claim.value = { root: req.root, dirName: req.dirName || req.root }
+    error.value = ''
+    modal.value = 'claim'
+    return
+  }
+
+  if (!req.relPath) {
+    // 文件被删、路径失效等：给一句可见的提示，别静默什么都不发生
+    error.value = req.error || '打不开这个文件'
+    if (!modal.value) modal.value = 'startup'
+    return
+  }
+
+  const prevRoot = workspace.root
+  const opened = await window.orbit.workspace.current()
+  if (opened) applyWorkspaceState(opened)
+  // 换到别的工作区了：旧标签的相对路径在新目录里会指向同名的另一篇，必须清掉。
+  // NotesView 里也有同样的监听，但它没挂载时不会触发。
+  // 同一工作区内双击只是切标签，不能顺手把编辑模式重置回默认。
+  if (!prevRoot || workspace.root !== prevRoot) {
+    resetNotes()
+    await applyDefaultMode()
+  }
+  go('notes')
+  await openNote(req.relPath)
+}
+
+/** 认领完成后打开排队中的文件；没有排队就什么都不做 */
+async function openPendingFile(prevRoot: string | null): Promise<void> {
+  const abs = pendingFile.value
+  if (!abs) return
+  pendingFile.value = null
+  const root = workspace.root
+  if (!root) return
+  const rel = relFromAbs(root, abs)
+  if (!rel) return
+  if (!prevRoot || prevRoot !== root) {
+    resetNotes()
+    await applyDefaultMode()
+  }
+  go('notes')
+  await openNote(rel)
+}
+
+/**
+ * 绝对路径换算成工作区相对路径。
+ * Windows 盘符大小写不固定，统一按小写比较前缀，避免同一文件认成两个。
+ */
+function relFromAbs(root: string, abs: string): string | null {
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+  const r = norm(root)
+  const a = norm(abs)
+  if (a.toLowerCase() === r.toLowerCase()) return null
+  if (!a.toLowerCase().startsWith(r.toLowerCase() + '/')) return null
+  return a.slice(r.length + 1)
 }
 
 /** 「启动时不再询问」立即落盘，下次启动由主进程判断 */

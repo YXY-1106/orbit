@@ -1,6 +1,6 @@
 {
   "name": "orbit",
-  "version": "1.1.7",
+  "version": "1.2.1",
   "description": "Orbit · 文件优先的个人学习与工作台",
   "main": "./out/main/index.js",
   "author": "",
@@ -54,6 +54,28 @@
     "files": [
       "out/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "resources/tray-icon.png",
+        "to": "tray-icon.png"
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "md",
+          "markdown"
+        ],
+        "name": "Orbit.Note",
+        "description": "Orbit 笔记",
+        "role": "Editor",
+        "icon": "resources/icon.ico"
+      }
     ],
     "win": {
       "icon": "resources/icon.ico",

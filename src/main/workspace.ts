@@ -19,6 +19,7 @@ import { setSessionRoot } from './session'
 import { isSelfWrite } from './writeTrack'
 import type {
   ExternalNoteChange,
+  OpenFileRequest,
   OpenWorkspaceResult,
   WorkspaceConfig,
   WorkspaceState,

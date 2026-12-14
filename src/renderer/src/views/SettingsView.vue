@@ -54,7 +54,7 @@ function selectPane(key: string) {
 function closeSettings() {
   emit('close')
 }
-import type { AppSettings, AutoLaunchState } from '../../../preload'
+import type { AppSettings, AutoLaunchState, FileAssocState } from '../../../preload'
 import {
   DEFAULT_KEYBINDINGS,
   KEYBINDING_ACTIONS,
@@ -90,7 +90,7 @@ import type {
 import Select from '../components/Select.vue'
 
 const settings = ref<AppSettings>({
-  closeBehavior: 'minimize',
+  closeBehavior: 'quit',
   sidebarCollapsed: false,
   sidebarWidth: 240,
   noteTreeWidth: 262,
@@ -114,6 +114,9 @@ const settings = ref<AppSettings>({
 /** 开机自启的系统真实状态：决定开关下方显示什么说明 */
 const autoLaunchState = ref<AutoLaunchState>({ supported: true, enabled: false, tip: '' })
 
+/** 文件关联（系统「打开方式」）的真实状态：同样查系统，不读本地配置 */
+const fileAssocState = ref<FileAssocState>({ supported: true, registered: false, tip: '' })
+
 let offChanged: (() => void) | null = null
 /** 设置页自己吃键盘：打开期间把全局快捷键挂起，录制时也不会误触发别的动作 */
 let releaseKeys: (() => void) | null = null
@@ -121,6 +124,7 @@ let releaseKeys: (() => void) | null = null
 onMounted(async () => {
   settings.value = await window.orbit.settings.get()
   await refreshAutoLaunchState()
+  await refreshFileAssoc()
   offChanged = window.orbit.settings.onChanged((s) => {
     settings.value = s
   })
@@ -170,6 +174,31 @@ async function toggleAutoLaunch(): Promise<void> {
   } catch (err) {
     console.warn('设置开机自启失败', err)
     showToast('设置开机自启失败，请检查系统权限')
+  }
+}
+
+/** 读取「打开方式」的真实状态 */
+async function refreshFileAssoc(): Promise<void> {
+  fileAssocState.value = await window.orbit.app.fileAssoc.state()
+}
+
+/**
+ * 开关「打开方式」：主进程写注册表失败会抛错，这里提示并回读真实状态，
+ * 不让开关显示「开」而系统里其实没写进去。
+ */
+async function toggleFileAssoc(): Promise<void> {
+  if (!fileAssocState.value.supported) {
+    showToast(fileAssocState.value.tip)
+    return
+  }
+  const next = !fileAssocState.value.registered
+  try {
+    fileAssocState.value = await window.orbit.app.fileAssoc.set(next)
+    showToast(next ? '已加入 .md 的「打开方式」' : '已从「打开方式」移除')
+  } catch (err) {
+    console.warn('设置文件关联失败', err)
+    showToast('设置失败，请检查系统权限')
+    await refreshFileAssoc()
   }
 }
 
@@ -491,7 +520,7 @@ function openDevTools(): void {
       </div>
 
       <div class="srow">
-        <div class="sk">关闭窗口时<div class="sd">点 ✕ 之后的行为</div></div>
+        <div class="sk">关闭窗口时<div class="sd">点 ✕ 之后的行为；选托盘时窗口从任务栏收起，用托盘图标唤回</div></div>
         <div class="sv">
           <Select
             :model-value="settings.closeBehavior"
@@ -661,6 +690,14 @@ function openDevTools(): void {
         <div class="sv">
           <div class="toggle" :class="{ on: settings.autoLaunch }"
             @click="toggleAutoLaunch"></div>
+        </div>
+      </div>
+
+      <div class="srow">
+        <div class="sk">文件关联<div class="sd">{{ fileAssocState.tip }}</div></div>
+        <div class="sv">
+          <div class="toggle" :class="{ on: fileAssocState.registered, dim: !fileAssocState.supported }"
+            @click="toggleFileAssoc"></div>
         </div>
       </div>
     </div>

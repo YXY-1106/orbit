@@ -1,5 +1,14 @@
-import { BrowserWindow, Menu, shell, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, Menu, shell, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'path'
+
+/**
+ * 窗口图标。开发时读项目根的 resources，打包后读 process.resourcesPath
+ * （package.json 的 extraResources 会把 icon.png 拷到那里）。
+ * 不设这一项，任务栏和 Alt+Tab 显示的是 electron.exe 自带的图标。
+ */
+const WINDOW_ICON = app.isPackaged
+  ? join(process.resourcesPath, 'icon.png')
+  : join(__dirname, '../../resources/icon.png')
 
 /**
  * 创建主窗口。
@@ -37,6 +46,7 @@ export function createDetachedNoteWindow(
     frame: false,
     hasShadow: true,
     show: false,
+    icon: WINDOW_ICON,
     title: `Orbit · ${title}`,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -126,6 +136,7 @@ export function createMainWindow(): BrowserWindow {
     frame: false,
     hasShadow: true,
     show: false,
+    icon: WINDOW_ICON,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

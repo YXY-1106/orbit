@@ -25,14 +25,22 @@ import {
   type AppSettings
 } from './settings'
 import { readAutoLaunchState, writeAutoLaunch } from './autoLaunch'
-import { registerWorkspaceIpc } from './workspace'
+import { readFileAssocState, writeFileAssoc } from './fileAssoc'
+import {
+  handleSecondInstance,
+  initOpenFile,
+  openStartupFile,
+  setOpenFileSink
+} from './openFile'
+import { registerWorkspaceIpc, setStartupFileHook } from './workspace'
 import { registerNotesIpc } from './notes'
 import { registerSearchIpc } from './search'
 import { registerGoalsIpc } from './goals'
 import { registerTasksIpc } from './tasks'
 import { registerPomodoroIpc } from './pomodoro'
-import { createTray } from './tray'
+import { createTray, destroyTray, hasTray } from './tray'
 import { currentZoom, initZoom, resetZoom, stepZoom } from './zoom'
+import type { OpenFileRequest } from '../shared/types'
 // 本模块顶层注册自定义协议的安全策略，必须在 app ready 之前被 import
 import { registerAssetProtocol } from './assets'
 
@@ -192,20 +200,95 @@ function applyOuterBounds(w: BrowserWindow, bounds: Rectangle): void {
 /** 区分"用户想退出"和"用户点了 ✕" */
 let isQuitting = false
 
+/** 托盘动作：唤回主窗口 / 真正退出 */
+const trayActions = {
+  onShow: () => showMainWindow(),
+  onQuit: () => quitApp()
+}
+
+/**
+ * 真正退出应用。
+ * 必须先把 isQuitting 立起来：close 事件看到它才会放行，
+ * 否则「退出」会被 closeBehavior 拦成又一次最小化，变成关不掉的窗口。
+ */
+function quitApp(): void {
+  isQuitting = true
+  app.quit()
+}
+
+/**
+ * 让主窗口回到用户眼前：最小化就还原、藏起来了就显示、真没了就重建。
+ *
+ * 托盘「打开 Orbit」、二次实例（双击 .md）、macOS 的 dock 点击都走这里。
+ * 不能用 BrowserWindow.getAllWindows()[0]：倒数日提示小窗、拖出来的笔记窗口
+ * 都会排进那个列表，拿错了就会"点了没反应"。
+ */
+function showMainWindow(): void {
+  if (!win || win.isDestroyed()) {
+    win = createWindow()
+    return
+  }
+  if (win.isMinimized()) win.restore()
+  if (!win.isVisible()) win.show()
+  win.focus()
+}
+
+/**
+ * 让托盘图标与设置保持一致。
+ * 设置里改「关闭窗口时」的当下就要生效：改成最小化到托盘得马上长出图标，
+ * 改回退出应用则要顺手收掉，别在任务栏留下一个没有用的图标。
+ */
+function syncTray(): void {
+  if (loadSettings().closeBehavior === 'minimize') {
+    createTray(trayActions)
+  } else {
+    destroyTray()
+  }
+}
+
+/**
+ * 已经解析好、等渲染层挂载完成再投递的「打开方式」文件。
+ * 窗口被关掉重建时页面还没挂载，这时直接 send 会丢，先排队等 app:renderer-ready。
+ */
+let pendingOpenFile: OpenFileRequest | null = null
+
+/**
+ * 把「打开方式」的结果交给渲染层：窗口不在就重建，最小化就还原，然后聚焦并投递。
+ * 渲染层的处理见 App.vue 的 handleOpenFileRequest（切到笔记模块并打开这篇）。
+ */
+function deliverOpenFile(req: OpenFileRequest): void {
+  if (!win || win.isDestroyed()) {
+    pendingOpenFile = req
+    win = createWindow()
+    return
+  }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+  win.webContents.send('app:open-file', req)
+}
+
+// 命令行里的文件要在 ready 之前接住：macOS 的 open-file 事件可能来得更早
+initOpenFile(process.argv)
+
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (!win) return
-    if (win.isMinimized()) win.restore()
-    win.focus()
+  app.on('second-instance', (_event, argv) => {
+    // Orbit 已经在跑时再双击 .md：路径在新进程的 argv 里，交给已有窗口打开
+    handleSecondInstance(argv)
+    // 藏进托盘时也要能把窗口唤回来（showMainWindow 会 show + focus）
+    showMainWindow()
   })
 }
 
 app.whenReady().then(() => {
   // 协议要等 app ready 之后才能挂处理器；声明式的 privileges 已在模块顶层完成
   registerAssetProtocol()
+  // 「打开方式」：启动时由 workspace:startup 带出去，运行期走 app:open-file 事件
+  setStartupFileHook(openStartupFile)
+  setOpenFileSink(deliverOpenFile)
   registerIpc()
   installApplicationMenu()
   registerDevToolsShortcut()
@@ -222,14 +305,11 @@ app.whenReady().then(() => {
     console.warn('同步开机自启状态失败', err)
   }
 
-  // 根据设置决定是否创建托盘
-  const { closeBehavior } = settings
-  if (closeBehavior === 'minimize') {
-    createTray() // 只有最小化到托盘模式才创建托盘
-  }
+  // 根据设置决定是否创建托盘：只有「最小化到托盘」模式才需要图标
+  syncTray()
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) win = createWindow()
+    showMainWindow()
   })
 })
 
@@ -282,7 +362,8 @@ function registerDevToolsShortcut(): void {
 
 /**
  * 建窗口并把关闭行为挂上去。
- * 关闭行为读的是设置里的 closeBehavior：默认最小化，不改设置就退不出去。
+ * 关闭行为读的是设置里的 closeBehavior：默认「退出应用」，
+ * 只有用户主动选了「最小化到托盘」才把窗口藏进托盘。
  */
 function createWindow(): BrowserWindow {
   const w = createMainWindow()
@@ -292,13 +373,21 @@ function createWindow(): BrowserWindow {
     if (isQuitting) return
 
     const { closeBehavior } = loadSettings()
-    if (closeBehavior === 'minimize') {
-      e.preventDefault()
-      w.minimize()
-    }
+    if (closeBehavior !== 'minimize') return
+
+    // 托盘是藏起来之后唯一的入口：图标没起来（资源缺失等）就现场再试一次，
+    // 还是不行就放行这次关闭 —— 宁可正常退出，也不能留下一个关不掉、又找不回的窗口。
+    if (!hasTray() && !createTray(trayActions)) return
+
+    e.preventDefault()
+    // 必须 hide()，不能 minimize()：
+    // minimize 只是缩进任务栏（任务栏照样占一格，点一下又回来了），
+    // 而「最小化到托盘」的语义是从任务栏消失，只留托盘图标。
+    w.hide()
   })
 
   w.on('minimize', hideTipWindow)
+  w.on('hide', hideTipWindow)
   w.on('closed', destroyTipWindow)
 
   /**
@@ -314,6 +403,7 @@ function createWindow(): BrowserWindow {
 app.on('before-quit', () => {
   isQuitting = true
   destroyTipWindow()
+  destroyTray()
   globalShortcut.unregisterAll()
 })
 
@@ -473,6 +563,8 @@ function registerIpc() {
       writeAutoLaunch(patch.autoLaunch)
     }
     const next = await saveSettings(patch)
+    // 「关闭窗口时」可能刚被改成 / 改离最小化到托盘，托盘图标要立刻跟着长出来或收掉
+    if (patch && 'closeBehavior' in patch) syncTray()
     if (win) win.webContents.send('settings:changed', next)
     return next
   })
@@ -480,6 +572,22 @@ function registerIpc() {
   ipcMain.handle('settings:path', () => settingsFilePath())
 
   ipcMain.handle('settings:autoLaunchState', () => readAutoLaunchState())
+
+  // 文件关联（Windows「打开方式」）：状态直接查注册表，开关写注册表
+  ipcMain.handle('fileAssoc:state', () => readFileAssocState())
+  ipcMain.handle('fileAssoc:set', (_e, enabled: unknown) => writeFileAssoc(enabled === true))
+
+  /**
+   * 渲染层挂载完成后回报一次。
+   * 「打开方式」的文件如果早于页面挂载就送达，事件会丢；先排队，这里再补发。
+   */
+  ipcMain.on('app:renderer-ready', (e) => {
+    if (!pendingOpenFile) return
+    // 只认主窗口：派生窗口（拖出的笔记窗口）不接「打开方式」，别让它把文件领走
+    if (BrowserWindow.fromWebContents(e.sender) !== win) return
+    e.sender.send('app:open-file', pendingOpenFile)
+    pendingOpenFile = null
+  })
 
   /**
    * 会话快照落盘（记住上次停在哪个模块、哪篇笔记、第几行）。
@@ -524,8 +632,7 @@ function registerIpc() {
 
   // 设置里那个"立即退出"按钮走这里，绕过 closeBehavior
   ipcMain.handle('app:quit', () => {
-    isQuitting = true
-    app.quit()
+    quitApp()
   })
 
   // 设置页的「开发者工具」按钮：打开调用方所在窗口的 DevTools。
