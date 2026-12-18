@@ -637,6 +637,9 @@ let fontWheelLast = 0
 function onFontWheel(event: WheelEvent): void {
   if (!event.ctrlKey && !event.metaKey) return
   if (isPip || isFull || isAlert) return
+  // 图片 / PDF 查看器自己用 Ctrl+滚轮缩放内容，这里放行，别改成字号
+  const target = event.target
+  if (target instanceof Element && target.closest('[data-image-zoom]')) return
   // 这一下滚轮只用来调字号：挡掉 Chromium 自带缩放，也不让下面的编辑器跟着滚
   event.preventDefault()
   event.stopPropagation()

@@ -41,7 +41,9 @@ const MIME: Record<string, string> = {
 protocol.registerSchemesAsPrivileged([
   {
     scheme: SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+    // corsEnabled 让渲染进程的 fetch（pdf.js 读 PDF）能跨源取这个协议；
+    // 只有 <img> 时不需要，但 PDF 预览走的是 fetch + Range
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
   }
 ])
 
@@ -190,7 +192,19 @@ async function readSlice(abs: string, spec: RangeSpec): Promise<Buffer> {
  * 协议处理器：所有校验失败都返回 4xx，不让渲染进程看到异常栈。
  * URL 形状固定为 orbit-asset://asset?src=<目标>&base=<笔记目录>，host 只作占位。
  */
+/** 跨源 fetch 需要的响应头：允许任意来源、Range 请求头，并暴露分段信息 */
+const CORS_HEADERS: Record<string, string> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+  'access-control-allow-headers': 'Range',
+  'access-control-expose-headers': 'Content-Range, Content-Length, Accept-Ranges'
+}
+
 async function handleAsset(request: Request): Promise<Response> {
+  // 带 Range 的跨源请求会先发 OPTIONS 预检，直接放行
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS })
+  }
   const fail = (status: number): Response => new Response(status === 404 ? 'Not Found' : 'Forbidden', { status })
   if (!hasSessionRoot()) return fail(404)
 
@@ -216,6 +230,7 @@ async function handleAsset(request: Request): Promise<Response> {
     return new Response(new Uint8Array(body), {
       status: 206,
       headers: {
+        ...CORS_HEADERS,
         'content-type': type,
         'content-length': String(body.length),
         'content-range': `bytes ${range.start}-${range.end}/${stat.size}`,
@@ -230,6 +245,7 @@ async function handleAsset(request: Request): Promise<Response> {
   return new Response(new Uint8Array(body), {
     status: 200,
     headers: {
+      ...CORS_HEADERS,
       'content-type': type,
       'content-length': String(body.length),
       'accept-ranges': 'bytes',

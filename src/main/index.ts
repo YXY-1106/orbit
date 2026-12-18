@@ -48,6 +48,7 @@ import { currentZoom, initZoom, resetZoom, stepZoom } from './zoom'
 import type { OpenFileRequest } from '../shared/types'
 // 本模块顶层注册自定义协议的安全策略，必须在 app ready 之前被 import
 import { registerAssetProtocol } from './assets'
+import { registerPdfjsProtocol } from './pdfjsAssets'
 
 let win: BrowserWindow | null = null
 
@@ -295,6 +296,7 @@ if (!gotLock) {
 app.whenReady().then(() => {
   // 协议要等 app ready 之后才能挂处理器；声明式的 privileges 已在模块顶层完成
   registerAssetProtocol()
+  registerPdfjsProtocol()
   // 「打开方式」：启动时由 workspace:startup 带出去，运行期走 app:open-file 事件
   setStartupFileHook(openStartupFile)
   setOpenFileSink(deliverOpenFile)

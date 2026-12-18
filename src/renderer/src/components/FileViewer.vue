@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { orbitUrl } from '../editor/assets'
+import PdfViewer from './PdfViewer.vue'
 
 /**
- * 只读文件查看器：PDF 用 Chromium 自带阅读器，图片按窗口适配。
+ * 只读文件查看器：PDF 用自绘的 PdfViewer（pdf.js 渲染），图片按窗口适配。
  * 为什么单独做一块而不是塞进编辑器：PDF 阅读器有自己的滚动与缩放，
  * 放进 CM6 会顶走文档滚动位置，点击坐标也会错，见 design 里「点击定位」一节。
  */
@@ -30,7 +31,7 @@ function openWithSystem(): void {
 
 <template>
   <div class="file-viewer">
-    <embed v-if="kind === 'pdf'" class="pdf" :src="url" type="application/pdf" :title="relPath" />
+    <PdfViewer v-if="kind === 'pdf'" :rel-path="relPath" :url="url" />
 
     <template v-else-if="kind === 'image'">
       <div class="img-wrap" :class="{ actual: actualSize }">
@@ -57,14 +58,6 @@ function openWithSystem(): void {
   display: flex;
   flex-direction: column;
   background: var(--paper);
-}
-
-.pdf {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  border: none;
-  background: var(--hover);
 }
 
 .img-wrap {
