@@ -6,12 +6,15 @@ import {
   countdownParts,
   daysUntil,
   goals,
+  isChecked,
   labelOf,
   loadGoals,
   noteCountUnder,
   relativeTime,
   setFilter,
-  sortedCountdowns
+  sortedCountdowns,
+  todayISO,
+  toggleCheckin
 } from '../stores/goals'
 import { notes } from '../stores/notes'
 import * as T from '../stores/tasks'
@@ -114,6 +117,18 @@ const noteTotal = computed(() => {
 
 /** 目标总数 */
 const goalTotal = computed(() => goals.nodes.filter((n) => n.kind === 'goal').length)
+
+/** 今日打卡：工作台只显示数字，具体勾选留在目标页做 */
+const today = computed(() => todayISO())
+const checkedToday = computed(() =>
+  goals.nodes.filter((n) => n.kind === 'goal' && isChecked(n.id, today.value)).length
+)
+const pendingToday = computed(() => Math.max(0, goalTotal.value - checkedToday.value))
+
+/** 速览卡片上直接打卡，点了立刻落盘、卡片状态跟着变 */
+async function quickCheckin(id: string): Promise<void> {
+  await toggleCheckin(id, today.value)
+}
 
 /** 未完成待办数（工作台真实数据，不再写死） */
 const todoTotal = computed(
@@ -244,6 +259,11 @@ function dirText(dir: string): string {
         <div class="num">{{ goalTotal }}<span class="unit">个</span></div>
       </div>
       <div class="stat">
+        <div class="cap">今日打卡</div>
+        <div class="num">{{ checkedToday }}<span class="unit">/ {{ goalTotal }}</span></div>
+        <div class="stat-sub">{{ pendingToday ? `还有 ${pendingToday} 个待打卡` : '今天都打过了' }}</div>
+      </div>
+      <div class="stat">
         <div class="cap">笔记</div>
         <div class="num">{{ noteTotal }}<span class="unit">篇</span></div>
       </div>
@@ -350,7 +370,15 @@ function dirText(dir: string): string {
           <span class="n">{{ numOf(goal.exam).n }}</span>
           <span class="u">{{ numOf(goal.exam).u }}</span>
         </div>
-        <div class="sg-foot"><span>{{ noteCountUnder(goal.path) }} 篇笔记</span></div>
+        <div class="sg-foot">
+          <span>{{ noteCountUnder(goal.path) }} 篇笔记</span>
+          <button
+            class="sg-ck"
+            :class="{ done: isChecked(goal.id, today) }"
+            type="button"
+            @click.stop="quickCheckin(goal.id)"
+          >{{ isChecked(goal.id, today) ? '已打卡' : '打卡' }}</button>
+        </div>
       </div>
     </div>
     <div v-else class="empty-line">
@@ -435,9 +463,15 @@ function dirText(dir: string): string {
 
 .stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 14px;
   margin-bottom: 42px;
+}
+
+.stat-sub {
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--ink-4);
 }
 
 .stat {
@@ -728,6 +762,18 @@ function dirText(dir: string): string {
   font-size: 10px;
   color: var(--ink-3);
 }
+
+.sg-ck {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-3);
+  font-size: 10px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.sg-ck:hover { border-color: var(--ink-3); color: var(--ink); }
+.sg-ck.done { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 
 .cd-grid {
   display: grid;

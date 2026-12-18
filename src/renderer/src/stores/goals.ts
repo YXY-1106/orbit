@@ -1,5 +1,13 @@
 import { reactive } from 'vue'
-import type { Countdown, GoalLabel, GoalNode, LabelTone, WorkspaceNode } from '../../../shared/types'
+import type {
+  CheckinReminder,
+  CheckinRemindersFile,
+  Countdown,
+  GoalLabel,
+  GoalNode,
+  LabelTone,
+  WorkspaceNode
+} from '../../../shared/types'
 import { workspace } from '../composables/useWorkspace'
 
 /**
@@ -13,6 +21,15 @@ export const goals = reactive({
   nodes: [] as GoalNode[],
   labels: [] as GoalLabel[],
   countdowns: [] as Countdown[],
+  /** goalId -> 已打卡日期数组（YYYY-MM-DD） */
+  checkins: {} as Record<string, string[]>,
+  /** 提醒配置：总开关、稍后分钟数、若干条提醒 */
+  reminders: {
+    version: 1,
+    enabled: false,
+    snooze: 10,
+    times: []
+  } as CheckinRemindersFile,
   loaded: false,
   loading: false,
   error: '',
@@ -69,6 +86,153 @@ export function relativeTime(mtimeMs: number): string {
 }
 
 /* ------------------------------------------------------------------
+   打卡工具
+   ------------------------------------------------------------------ */
+
+/** 相对今天偏移 n 天的日期（n 为负表示过去），按本地时区 */
+export function dateOffset(n: number, base = new Date()): string {
+  const d = new Date(base)
+  d.setDate(d.getDate() + n)
+  return todayISOFor(d)
+}
+
+/** 任意 Date 的本地 YYYY-MM-DD */
+function todayISOFor(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${d.getFullYear()}-${m}-${day}`
+}
+
+/** 某目标已打卡的全部日期（升序） */
+export function checkinDates(id: string): string[] {
+  return goals.checkins[id] ?? []
+}
+
+/** 某目标某天是否已打卡；不传日期取今天 */
+export function isChecked(id: string, date = todayISO()): boolean {
+  return checkinDates(id).includes(date)
+}
+
+/**
+ * 缺卡：日期早于今天且未打卡。
+ * 今天未打卡不算缺卡（当日仍可补），未来日期也不算。
+ */
+export function isMissed(id: string, date = todayISO()): boolean {
+  if (date >= todayISO()) return false
+  return !isChecked(id, date)
+}
+
+/** 切换某目标某天的打卡，返回切换后的状态 */
+export async function toggleCheckin(id: string, date = todayISO()): Promise<boolean> {
+  const list = goals.checkins[id] ? [...goals.checkins[id]] : []
+  const at = list.indexOf(date)
+  if (at >= 0) list.splice(at, 1)
+  else list.push(date)
+  list.sort()
+  goals.checkins[id] = list
+  await persistCheckins()
+  return at < 0
+}
+
+/**
+ * 连续打卡天数：从今天往回数；今天还没打则从昨天起算，
+ * 免得白天还没打卡时连续数被误显示成 0。
+ */
+export function checkinStreak(id: string): number {
+  const arr = checkinDates(id)
+  let cursor = isChecked(id, todayISO()) ? 0 : -1
+  let n = 0
+  while (arr.includes(dateOffset(cursor))) {
+    n += 1
+    cursor -= 1
+  }
+  return n
+}
+
+/** 某月打卡天数；month 是 0 起的月份（与 Date.getMonth 一致） */
+export function checkinMonthCount(id: string, year: number, month: number): number {
+  const pre = `${year}-${String(month + 1).padStart(2, '0')}-`
+  return checkinDates(id).filter((d) => d.startsWith(pre)).length
+}
+
+/** 最近 7 天（含今天）的打卡格子数据，供打卡卡片与工作台速览复用 */
+export function recentCheckinDays(id: string, count = 7): { date: string; checked: boolean; missed: boolean }[] {
+  return Array.from({ length: count }, (_, i) => {
+    const date = dateOffset(i - (count - 1))
+    return { date, checked: isChecked(id, date), missed: isMissed(id, date) }
+  })
+}
+
+/* ------------------------------------------------------------------
+   提醒设置
+   ------------------------------------------------------------------ */
+
+/**
+ * 提醒列表：当前目标相关的排最前，其次按时间升序。
+ * 只排序、不改数据，也不在界面上标"当前"——用户不要那个标识，但顺序仍要帮他快速找到。
+ */
+export function sortedReminders(currentGoalId?: string | null): CheckinReminder[] {
+  return [...goals.reminders.times].sort((a, b) => {
+    const pa = currentGoalId && (a.scope === currentGoalId || a.scope === 'all') ? 0 : 1
+    const pb = currentGoalId && (b.scope === currentGoalId || b.scope === 'all') ? 0 : 1
+    if (pa !== pb) return pa - pb
+    return a.time.localeCompare(b.time)
+  })
+}
+
+/** 新增一条提醒 */
+export async function addReminder(draft: {
+  time: string
+  scope: string
+  on?: boolean
+}): Promise<boolean> {
+  const time = /^(\d{1,2}):(\d{2})$/.exec(draft.time)
+  if (!time) return false
+  const h = Number(time[1])
+  const m = Number(time[2])
+  if (h > 23 || m > 59) return false
+
+  goals.reminders.times.push({
+    id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    time: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+    scope: draft.scope,
+    on: draft.on !== false
+  })
+  return persistReminders()
+}
+
+/** 修改一条提醒（时间 / 目标 / 开关） */
+export async function updateReminder(
+  id: string,
+  patch: Partial<Pick<CheckinReminder, 'time' | 'scope' | 'on'>>
+): Promise<boolean> {
+  const item = goals.reminders.times.find((r) => r.id === id)
+  if (!item) return false
+  if (patch.time !== undefined) item.time = patch.time
+  if (patch.scope !== undefined) item.scope = patch.scope
+  if (patch.on !== undefined) item.on = patch.on
+  return persistReminders()
+}
+
+/** 删除一条提醒 */
+export async function removeReminder(id: string): Promise<boolean> {
+  goals.reminders.times = goals.reminders.times.filter((r) => r.id !== id)
+  return persistReminders()
+}
+
+/** 总开关 */
+export async function setRemindersEnabled(enabled: boolean): Promise<boolean> {
+  goals.reminders.enabled = enabled
+  return persistReminders()
+}
+
+/** 「稍后提醒」延后分钟数 */
+export async function setSnooze(minutes: number): Promise<boolean> {
+  goals.reminders.snooze = minutes
+  return persistReminders()
+}
+
+/* ------------------------------------------------------------------
    读取与落盘
    ------------------------------------------------------------------ */
 
@@ -77,13 +241,15 @@ export function resetGoals(): void {
   goals.nodes = []
   goals.labels = []
   goals.countdowns = []
+  goals.checkins = {}
+  goals.reminders = { version: 1, enabled: false, snooze: 10, times: [] }
   goals.loaded = false
   goals.selectedId = null
   goals.error = ''
 }
 
 /**
- * 读取当前工作区的三份元数据。
+ * 读取当前工作区的五份元数据。
  * 参数 force：为 true 时忽略 loaded 缓存强制重读（工作区切换后使用）。
  */
 export async function loadGoals(force = false): Promise<void> {
@@ -104,6 +270,13 @@ export async function loadGoals(force = false): Promise<void> {
     goals.nodes = snapshot.goals.nodes
     goals.labels = snapshot.labels.labels
     goals.countdowns = snapshot.countdowns.items
+    goals.checkins = snapshot.checkins?.days ?? {}
+    goals.reminders = snapshot.reminders ?? {
+      version: 1,
+      enabled: false,
+      snooze: 10,
+      times: []
+    }
     goals.loaded = true
     // 选中项可能已不存在（换了工作区），回落到第一个目标
     if (!goals.nodes.some((n) => n.id === goals.selectedId)) {
@@ -157,6 +330,30 @@ async function persistCountdowns(): Promise<boolean> {
     return true
   } catch (err) {
     goals.error = err instanceof Error ? err.message : '保存倒数日失败'
+    return false
+  }
+}
+
+/** 打卡记录落盘；主进程会顺手清掉已删目标的记录 */
+async function persistCheckins(): Promise<boolean> {
+  try {
+    const file = await window.orbit.goals.saveCheckins(plain(goals.checkins))
+    goals.checkins = file.days
+    return true
+  } catch (err) {
+    goals.error = err instanceof Error ? err.message : '保存打卡记录失败'
+    return false
+  }
+}
+
+/** 提醒配置落盘；主进程会按新配置重新排班 */
+async function persistReminders(): Promise<boolean> {
+  try {
+    const file = await window.orbit.goals.saveReminders(plain(goals.reminders))
+    goals.reminders = file
+    return true
+  } catch (err) {
+    goals.error = err instanceof Error ? err.message : '保存提醒设置失败'
     return false
   }
 }
@@ -455,6 +652,24 @@ export async function removeNode(id: string, withDir = false): Promise<boolean> 
     }
   }
 
+  // 打卡记录与专属提醒随目标一起清掉；scope='all' 的全局提醒保留
+  let checkinChanged = false
+  for (const id of removedGoalIds) {
+    if (goals.checkins[id]) {
+      delete goals.checkins[id]
+      checkinChanged = true
+    }
+  }
+  let reminderChanged = false
+  const keptTimes = goals.reminders.times.filter((r) => {
+    if (r.scope !== 'all' && removedGoalIds.has(r.scope)) {
+      reminderChanged = true
+      return false
+    }
+    return true
+  })
+  if (reminderChanged) goals.reminders.times = keptTimes
+
   if (goals.selectedId && doomed.has(goals.selectedId)) goals.selectedId = null
 
   if (withDir && dirPath) {
@@ -467,6 +682,8 @@ export async function removeNode(id: string, withDir = false): Promise<boolean> 
 
   const ok = await persistTree()
   if (countdownChanged) await persistCountdowns()
+  if (checkinChanged) await persistCheckins()
+  if (reminderChanged) await persistReminders()
   return ok
 }
 

@@ -14,6 +14,8 @@ import SettingsView from './views/SettingsView.vue'
 import PipWindow from './components/PipWindow.vue'
 import FullWindow from './components/FullWindow.vue'
 import WorkspaceLoading from './components/WorkspaceLoading.vue'
+import CheckinAlertToast from './components/CheckinAlertToast.vue'
+import CheckinAlertWindow from './components/CheckinAlertWindow.vue'
 import { loadPomodoro, handlePipAction, flushPomodoro, setMode } from './stores/pomodoro'
 import {
   applyWorkspaceConfig,
@@ -47,6 +49,8 @@ import type { KeybindingAction } from '../../shared/keybindings'
 const isPip = typeof window !== 'undefined' && window.location.hash === '#pip'
 /** 全屏倒计时同样复用主渲染入口，只挂 FullWindow，不跑第二份计时器 */
 const isFull = typeof window !== 'undefined' && window.location.hash === '#full'
+/** 系统级打卡提醒窗口：独立置顶小窗，只挂提醒卡片，不跑主界面流程 */
+const isAlert = typeof window !== 'undefined' && window.location.hash === '#alert'
 
 /**
  * 标签页拖出后的独立窗口：#note=<相对路径>。
@@ -104,7 +108,7 @@ onMounted(async () => {
   applyWorkspaceConfig(workspace.config)
 
   // 番茄钟只在主窗口加载一次（跨工作区共用）；小窗/全屏/独立笔记窗口都不需要它
-  if (!isPip && !isFull && !isDetached) {
+  if (!isPip && !isFull && !isAlert && !isDetached) {
     void loadPomodoro()
     offPipAction = window.orbit.pomodoro.onAction((action) => {
       if (action === 'toggle' || action === 'reset' || action === 'skip') handlePipAction(action)
@@ -114,7 +118,7 @@ onMounted(async () => {
     })
   }
 
-  if (isPip || isFull) {
+  if (isPip || isFull || isAlert) {
     // 这两个窗口不跑工作区流程，别让它们也顶着一层加载遮罩
     endWorkspaceLoading()
     return
@@ -632,7 +636,7 @@ let fontWheelLast = 0
 
 function onFontWheel(event: WheelEvent): void {
   if (!event.ctrlKey && !event.metaKey) return
-  if (isPip || isFull) return
+  if (isPip || isFull || isAlert) return
   // 这一下滚轮只用来调字号：挡掉 Chromium 自带缩放，也不让下面的编辑器跟着滚
   event.preventDefault()
   event.stopPropagation()
@@ -733,7 +737,14 @@ function endResize() {
 </script>
 
 <template>
-  <FullWindow v-if="isFull" />
+  <!-- 系统级打卡提醒窗口：独立置顶小窗，带完整的打卡操作按钮 -->
+  <CheckinAlertWindow v-if="isAlert" />
+
+  <template v-else>
+    <!-- 主窗口里的确认浮层：工作区内点「预览」或目标页触发时用 -->
+    <CheckinAlertToast />
+
+    <FullWindow v-if="isFull" />
   <PipWindow v-else-if="isPip" />
 
   <!-- 标签页拖出后的独立笔记窗口：只留标题栏和笔记编辑区 -->
@@ -873,6 +884,7 @@ function endResize() {
   <Transition name="zoom-hint">
     <div v-if="zoomHint.visible" class="zoom-hint">{{ zoomHint.text }}</div>
   </Transition>
+  </template>
 </template>
 
 <style scoped>

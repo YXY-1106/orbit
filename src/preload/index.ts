@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppSettings,
   AutoLaunchState,
+  CheckinAlertPayload,
+  CheckinsFile,
+  CheckinRemindersFile,
   CloseBehavior,
   CountdownsFile,
   DirCheckResult,
@@ -34,6 +37,9 @@ import type {
 export type {
   AppSettings,
   AutoLaunchState,
+  CheckinAlertPayload,
+  CheckinsFile,
+  CheckinRemindersFile,
   CloseBehavior,
   CountdownsFile,
   DirCheckResult,
@@ -300,6 +306,41 @@ const api = {
     /** 倒数日落盘；已失效的目标绑定会在主进程里清成手填 */
     saveCountdowns: (items: unknown): Promise<CountdownsFile> =>
       ipcRenderer.invoke('goals:saveCountdowns', items),
+    /** 打卡记录整份落盘 */
+    saveCheckins: (days: unknown): Promise<CheckinsFile> =>
+      ipcRenderer.invoke('goals:saveCheckins', days),
+    /** 提醒配置整份落盘；主进程会按新配置重新排班 */
+    saveReminders: (raw: unknown): Promise<CheckinRemindersFile> =>
+      ipcRenderer.invoke('goals:saveReminders', raw),
+    /** 浮层上的「稍后提醒」：交给主进程定时，收进托盘后仍会响 */
+    snoozeAlert: (payload: CheckinAlertPayload, minutes: number): void =>
+      ipcRenderer.send('goals:snoozeAlert', payload, minutes),
+    /** 测试用：直接发一条系统通知，不写盘 */
+    notifyCheckin: (payload: CheckinAlertPayload): void =>
+      ipcRenderer.send('goals:notifyCheckin', payload),
+    /** 预览：直接弹出带按钮的系统级提醒窗口 */
+    previewAlert: (payload: CheckinAlertPayload): void =>
+      ipcRenderer.send('goals:previewAlert', payload),
+    /** 系统级提醒窗口收到要展示的提醒载荷 */
+    onAlertPayload: (cb: (payload: CheckinAlertPayload) => void): (() => void) => {
+      const handler = (_e: unknown, payload: CheckinAlertPayload) => cb(payload)
+      ipcRenderer.on('goals:alert-payload', handler)
+      return () => ipcRenderer.removeListener('goals:alert-payload', handler)
+    },
+    /** 提醒窗口挂载后主动拉取当前载荷 */
+    alertState: (): Promise<CheckinAlertPayload | null> =>
+      ipcRenderer.invoke('goals:alertState'),
+    /** 提醒窗口按目标数量调整高度 */
+    alertResize: (count: number): void => ipcRenderer.send('goals:alertResize', count),
+    /** 主窗口内的确认浮层：系统通知广播时弹出 */
+    onCheckinAlert: (cb: (payload: CheckinAlertPayload) => void): (() => void) => {
+      const handler = (_e: unknown, payload: CheckinAlertPayload) => cb(payload)
+      ipcRenderer.on('goals:checkin-alert', handler)
+      return () => ipcRenderer.removeListener('goals:checkin-alert', handler)
+    },
+    /** 提醒窗口的按钮：忽略 / 稍后提醒 / 立即打卡 */
+    alertAction: (action: 'ignore' | 'later' | 'checkin', snooze: number): Promise<void> =>
+      ipcRenderer.invoke('goals:alertAction', action, snooze),
     /** 选择关联目录：只接受工作区内的目录，返回相对路径 */
     pickDir: (defaultRel?: string): Promise<string | null> =>
       ipcRenderer.invoke('goals:pickDir', defaultRel),
@@ -315,9 +356,15 @@ const api = {
     ): Promise<DirCheckResult> => ipcRenderer.invoke('goals:checkDirs', goals),
     /** 工作区内所有目录，批量选择目录时用 */
     listDirs: (): Promise<string[]> => ipcRenderer.invoke('goals:listDirs'),
-    /** 任一窗口改了目标 / 标记 / 倒数日后广播 */
+    /** 任一窗口改了目标 / 标记 / 倒数日 / 打卡 / 提醒后广播 */
     onChanged: (
-      cb: (patch: { goals?: GoalsFile; labels?: LabelsFile; countdowns?: CountdownsFile }) => void
+      cb: (patch: {
+        goals?: GoalsFile
+        labels?: LabelsFile
+        countdowns?: CountdownsFile
+        checkins?: CheckinsFile
+        reminders?: CheckinRemindersFile
+      }) => void
     ): (() => void) => {
       const handler = (_e: unknown, patch: Parameters<typeof cb>[0]) => cb(patch)
       ipcRenderer.on('goals:changed', handler)

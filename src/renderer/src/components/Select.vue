@@ -130,8 +130,10 @@ function onPointerDown(e: PointerEvent) {
   closeMenu()
 }
 
-// 弹层是 fixed 定位，不会跟着内容滚，滚动/缩放/失焦时直接收起
-function onScroll() {
+// 弹层是 fixed 定位，不会跟着内容滚；但滚动发生在菜单自己内部时不能关，
+// 否则鼠标滚轮翻选项会一下把菜单收掉，根本选不到下面的目标。
+function onScroll(e: Event) {
+  if (menu.value?.contains(e.target as Node)) return
   closeMenu()
 }
 function onBlur() {

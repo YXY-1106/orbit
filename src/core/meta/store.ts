@@ -2,6 +2,9 @@ import { promises as fs } from 'fs'
 import { join } from 'path'
 import { atomicWriteFile } from '../fs/atomicWrite'
 import type {
+  CheckinsFile,
+  CheckinReminder,
+  CheckinRemindersFile,
   Countdown,
   CountdownsFile,
   GoalLabel,
@@ -13,9 +16,9 @@ import type {
 } from '../../shared/types'
 
 /**
- * 工作区 meta/ 目录下三份 JSON 的读写。
+ * 工作区 meta/ 目录下五份 JSON 的读写。
  *
- * 为什么整份读写：目标树、标记字典、倒数日的数据量都很小（几十条），
+ * 为什么整份读写：目标树、标记字典、倒数日、打卡记录、提醒配置的数据量都很小（几十条），
  * 一份文件一次原子写最简单，也不会出现"改到一半字段丢了"的情况。
  * 每次读取都做一遍规范化，坏数据不至于让整个模块打不开。
  */
@@ -24,6 +27,8 @@ const META_DIR = 'meta'
 const GOALS_FILE = 'goals.json'
 const LABELS_FILE = 'labels.json'
 const COUNTDOWNS_FILE = 'countdowns.json'
+const CHECKINS_FILE = 'checkins.json'
+const REMINDERS_FILE = 'reminders.json'
 
 /** 新工作区第一次打开目标页时使用的默认标记：三档灰阶各一 */
 export const DEFAULT_LABELS: GoalLabel[] = [
@@ -183,16 +188,83 @@ function normalizeCountdowns(raw: unknown, goalIds: Set<string>): CountdownsFile
   return { version: 1, items }
 }
 
+/** HH:MM（24 小时制）校验；非法值返回 null，由调用方丢弃或回落 */
+function normalizeTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const m = /^(\d{1,2}):(\d{2})$/.exec(value)
+  if (!m) return null
+  const h = Number(m[1])
+  const min = Number(m[2])
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`
+}
+
 /**
- * 读取一份快照（目标 + 标记 + 倒数日）。
+ * 打卡记录的规范化：只保留仍存在的目标、合法的 YYYY-MM-DD 日期。
+ * 同一目标内去重并升序排列；已删目标的记录直接丢弃，不留在文件里占空间。
+ */
+function normalizeCheckins(raw: unknown, goalIds: Set<string>): CheckinsFile {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const daysRaw = source.days && typeof source.days === 'object' ? (source.days as Record<string, unknown>) : {}
+  const days: Record<string, string[]> = {}
+
+  for (const [goalId, value] of Object.entries(daysRaw)) {
+    if (!goalIds.has(goalId) || !Array.isArray(value)) continue
+    const unique = new Set<string>()
+    for (const item of value) {
+      const date = normalizeDate(item)
+      if (date) unique.add(date)
+    }
+    if (unique.size) days[goalId] = [...unique].sort()
+  }
+
+  return { version: 1, days }
+}
+
+/** "稍后提醒"分钟数的合法档位；非法值回落 10 */
+const SNOOZE_OPTIONS = [5, 10, 30, 60]
+
+/**
+ * 提醒配置的规范化。
+ * 单条提醒：id/time/scope 必填且合法；scope 为 'all' 或仍存在的目标 id。
+ * 已删目标的提醒丢弃，避免出现点了却打不开的幽灵提醒。
+ */
+function normalizeReminders(raw: unknown, goalIds: Set<string>): CheckinRemindersFile {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const list = Array.isArray(source.times) ? source.times : []
+  const seen = new Set<string>()
+  const times: CheckinReminder[] = []
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const r = item as Record<string, unknown>
+    const id = typeof r.id === 'string' ? r.id : ''
+    const time = normalizeTime(r.time)
+    const scopeRaw = typeof r.scope === 'string' ? r.scope : ''
+    const scope = scopeRaw === 'all' || goalIds.has(scopeRaw) ? scopeRaw : ''
+    if (!id || !time || !scope || seen.has(id)) continue
+    seen.add(id)
+    times.push({ id, time, scope, on: r.on !== false })
+  }
+
+  const snoozeRaw = typeof source.snooze === 'number' ? source.snooze : 10
+  const snooze = SNOOZE_OPTIONS.includes(snoozeRaw) ? snoozeRaw : 10
+
+  return { version: 1, enabled: source.enabled !== false, snooze, times }
+}
+
+/**
+ * 读取一份快照（目标 + 标记 + 倒数日 + 打卡记录 + 提醒配置）。
  * 参数 root：工作区绝对路径。
  * 返回：三份都规范化过的数据；首次使用且文件不存在时给出默认标记。
  */
 export async function readMeta(root: string): Promise<GoalsSnapshot> {
-  const [goalsRaw, labelsRaw, countdownsRaw] = await Promise.all([
+  const [goalsRaw, labelsRaw, countdownsRaw, checkinsRaw, remindersRaw] = await Promise.all([
     readJson(join(metaDir(root), GOALS_FILE)),
     readJson(join(metaDir(root), LABELS_FILE)),
-    readJson(join(metaDir(root), COUNTDOWNS_FILE))
+    readJson(join(metaDir(root), COUNTDOWNS_FILE)),
+    readJson(join(metaDir(root), CHECKINS_FILE)),
+    readJson(join(metaDir(root), REMINDERS_FILE))
   ])
 
   const goals = normalizeGoals(goalsRaw)
@@ -200,8 +272,13 @@ export async function readMeta(root: string): Promise<GoalsSnapshot> {
   const labels = labelsRaw ? normalizeLabels(labelsRaw) : { version: 1, labels: [...DEFAULT_LABELS] }
   const goalIds = new Set(goals.nodes.filter((n) => n.kind === 'goal').map((n) => n.id))
   const countdowns = normalizeCountdowns(countdownsRaw, goalIds)
+  const checkins = normalizeCheckins(checkinsRaw, goalIds)
+  // 提醒文件不存在时给一份默认关闭的配置，不擅自给用户造提醒
+  const reminders = remindersRaw
+    ? normalizeReminders(remindersRaw, goalIds)
+    : { version: 1, enabled: false, snooze: 10, times: [] }
 
-  return { goals, labels, countdowns }
+  return { goals, labels, countdowns, checkins, reminders }
 }
 
 /** 写入目标树，返回规范化后的结果（界面用返回值刷新，避免和磁盘不一致） */
@@ -229,5 +306,30 @@ export async function writeCountdowns(
 ): Promise<CountdownsFile> {
   const file = normalizeCountdowns({ items }, goalIds)
   await writeJson(root, COUNTDOWNS_FILE, file)
+  return file
+}
+
+/**
+ * 写入打卡记录。
+ * 参数 goalIds：当前所有目标 id，用来清掉已删目标的历史打卡。
+ */
+export async function writeCheckins(
+  root: string,
+  days: unknown,
+  goalIds: Set<string>
+): Promise<CheckinsFile> {
+  const file = normalizeCheckins({ days }, goalIds)
+  await writeJson(root, CHECKINS_FILE, file)
+  return file
+}
+
+/** 写入提醒配置，返回规范化后的结果供界面刷新 */
+export async function writeReminders(
+  root: string,
+  raw: unknown,
+  goalIds: Set<string>
+): Promise<CheckinRemindersFile> {
+  const file = normalizeReminders(raw, goalIds)
+  await writeJson(root, REMINDERS_FILE, file)
   return file
 }

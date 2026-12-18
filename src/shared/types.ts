@@ -351,11 +351,53 @@ export interface CountdownsFile {
   items: Countdown[]
 }
 
-/** 主进程一次带回的三份元数据，省掉三轮 IPC */
+/**
+ * 打卡记录（v3.1）：工作区 meta/checkins.json。
+ * 每个目标一个日期数组，日期 YYYY-MM-DD；整份读写，数据量很小。
+ */
+export interface CheckinsFile {
+  version: number
+  /** goalId -> 已打卡日期数组（升序存储，读时规范化） */
+  days: Record<string, string[]>
+}
+
+/**
+ * 一条打卡提醒：时间点 + 作用范围（all=所有目标，或某个 goalId）。
+ * on=false 表示单条停用，不删除。
+ */
+export interface CheckinReminder {
+  id: string
+  /** HH:MM（24 小时制） */
+  time: string
+  /** 'all' 或目标 id */
+  scope: string
+  on: boolean
+}
+
+/** 提醒配置：工作区 meta/reminders.json */
+export interface CheckinRemindersFile {
+  version: number
+  enabled: boolean
+  /** “稍后提醒”延后分钟 */
+  snooze: number
+  times: CheckinReminder[]
+}
+
+/** 主进程一次带回的元数据，省掉多轮 IPC */
 export interface GoalsSnapshot {
   goals: GoalsFile
   labels: LabelsFile
   countdowns: CountdownsFile
+  checkins: CheckinsFile
+  reminders: CheckinRemindersFile
+}
+
+/** 系统通知点击/动作回传给渲染层的打卡提醒载荷 */
+export interface CheckinAlertPayload {
+  /** 触发这条提醒的目标；'all' 表示全局提醒 */
+  scope: string
+  /** 提醒时间点 HH:MM */
+  time: string
 }
 
 /** 最近编辑 / 打开的笔记条目（工作台 W02、S19） */

@@ -3,10 +3,29 @@ import type { OpenDialogOptions } from 'electron'
 import { promises as fs } from 'fs'
 import type { Dirent } from 'fs'
 import { basename, join, relative, resolve, sep } from 'path'
-import { readMeta, writeCountdowns, writeGoals, writeLabels } from '../core/meta/store'
+import {
+  readMeta,
+  writeCheckins,
+  writeCountdowns,
+  writeGoals,
+  writeLabels,
+  writeReminders
+} from '../core/meta/store'
 import { getSessionRoot, hasSessionRoot } from './session'
 import { refreshWorkspaceTree } from './workspace'
+import {
+  getActiveAlert,
+  handleAlertAction,
+  notifyCheckin,
+  previewCheckinAlert,
+  refreshCheckinSchedule,
+  resizeAlertWindow,
+  snoozeAlert
+} from './checkinReminder'
 import type {
+  CheckinAlertPayload,
+  CheckinsFile,
+  CheckinRemindersFile,
   CountdownsFile,
   DirCheckResult,
   GoalsFile,
@@ -146,6 +165,62 @@ export function registerGoalsIpc(): void {
   })
 
   // 选择关联目录：只接受工作区内部的目录，返回工作区相对路径
+  ipcMain.handle('goals:saveCheckins', async (_e, days: unknown): Promise<CheckinsFile> => {
+    if (!hasSessionRoot()) throw noWorkspace()
+    const root = getSessionRoot()
+    const snapshot = await readMeta(root)
+    const goalIds = new Set(snapshot.goals.nodes.filter((n) => n.kind === 'goal').map((n) => n.id))
+    const file = await writeCheckins(root, days, goalIds)
+    broadcast('goals:changed', { checkins: file })
+    return file
+  })
+
+  ipcMain.handle(
+    'goals:saveReminders',
+    async (_e, raw: unknown): Promise<CheckinRemindersFile> => {
+      if (!hasSessionRoot()) throw noWorkspace()
+      const root = getSessionRoot()
+      const snapshot = await readMeta(root)
+      const goalIds = new Set(
+        snapshot.goals.nodes.filter((n) => n.kind === 'goal').map((n) => n.id)
+      )
+      const file = await writeReminders(root, raw, goalIds)
+      broadcast('goals:changed', { reminders: file })
+      // 让主进程按新配置重新排班
+      refreshCheckinSchedule()
+      return file
+    }
+  )
+
+  // 渲染层点了浮层上的「稍后提醒」：交给主进程挂一次性定时器，收进托盘后仍会响
+  ipcMain.on('goals:snoozeAlert', (_e, payload: CheckinAlertPayload, minutes: number) => {
+    snoozeAlert(payload, minutes)
+  })
+
+  // 「测试提醒」：直接发一条系统通知，不写盘
+  ipcMain.on('goals:notifyCheckin', (_e, payload: CheckinAlertPayload) => {
+    notifyCheckin(payload)
+  })
+
+  // 「预览通知效果」：直接弹出带按钮的系统级提醒窗口
+  ipcMain.on('goals:previewAlert', (_e, payload: CheckinAlertPayload) => {
+    previewCheckinAlert(payload)
+  })
+
+  // 提醒窗口挂载后主动拉取载荷（避免推送早于监听注册）
+  ipcMain.handle('goals:alertState', (): CheckinAlertPayload | null => getActiveAlert())
+
+  // 提醒窗口按目标数量调整自身高度
+  ipcMain.on('goals:alertResize', (_e, count: number) => resizeAlertWindow(Number(count) || 0))
+
+  // 系统级提醒窗口的三个按钮：忽略 / 稍后提醒 / 立即打卡
+  ipcMain.handle(
+    'goals:alertAction',
+    async (_e, action: 'ignore' | 'later' | 'checkin', snooze: number) => {
+      await handleAlertAction(action, snooze)
+    }
+  )
+
   ipcMain.handle('goals:pickDir', async (e, defaultRel: unknown): Promise<string | null> => {
     if (!hasSessionRoot()) throw noWorkspace()
     const root = getSessionRoot()

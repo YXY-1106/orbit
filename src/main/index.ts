@@ -36,6 +36,11 @@ import { registerWorkspaceIpc, setStartupFileHook } from './workspace'
 import { registerNotesIpc } from './notes'
 import { registerSearchIpc } from './search'
 import { registerGoalsIpc } from './goals'
+import {
+  startCheckinScheduler,
+  stopCheckinScheduler,
+  closeAlertWindow
+} from './checkinReminder'
 import { registerTasksIpc } from './tasks'
 import { registerPomodoroIpc } from './pomodoro'
 import { createTray, destroyTray, hasTray } from './tray'
@@ -45,6 +50,10 @@ import type { OpenFileRequest } from '../shared/types'
 import { registerAssetProtocol } from './assets'
 
 let win: BrowserWindow | null = null
+
+// Windows 上系统通知必须绑定 AppUserModelID，否则打包前后都可能出现通知不弹或归到 PowerShell 名下。
+// 必须在 app ready 之前设置。
+if (process.platform === 'win32') app.setAppUserModelId('com.orbit.study.workbench')
 
 /**
  * 倒数日备注提示框：一个独立的置顶小窗口。
@@ -308,6 +317,9 @@ app.whenReady().then(() => {
   // 根据设置决定是否创建托盘：只有「最小化到托盘」模式才需要图标
   syncTray()
 
+  // 打卡提醒常驻主进程：窗口收进托盘后仍能发系统通知
+  startCheckinScheduler()
+
   app.on('activate', () => {
     showMainWindow()
   })
@@ -404,6 +416,8 @@ app.on('before-quit', () => {
   isQuitting = true
   destroyTipWindow()
   destroyTray()
+  stopCheckinScheduler()
+  closeAlertWindow()
   globalShortcut.unregisterAll()
 })
 

@@ -3,10 +3,14 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import AppModal from '../components/AppModal.vue'
 import Select from '../components/Select.vue'
 import DatePicker from '../components/DatePicker.vue'
+import TimeWheel from '../components/TimeWheel.vue'
 import { workspace } from '../composables/useWorkspace'
 import { useKeyCommand } from '../composables/useKeymap'
 import {
   addLabel,
+  addReminder,
+  checkinMonthCount,
+  checkinStreak,
   createGoal,
   createGoalsFromDirs,
   createGroup,
@@ -14,25 +18,36 @@ import {
   deleteLabel,
   findNode,
   goals,
+  isChecked,
+  isMissed,
   labelOf,
   labelUseCount,
   loadGoals,
   moveNode,
   noteCountUnder,
+  recentCheckinDays,
   relativeTime,
   removeNode,
+  removeReminder,
   renameNode,
   setFilter,
+  setRemindersEnabled,
+  setSnooze,
   setSort,
   setView,
   sortSiblings,
+  sortedReminders,
+  todayISO,
+  toggleCheckin,
   updateGoal,
   updateLabel,
+  updateReminder,
   visibleChildren,
   type GoalDraft
 } from '../stores/goals'
 import { notes } from '../stores/notes'
 import type {
+  CheckinAlertPayload,
   DirCheckResult,
   GoalLabel,
   GoalNode,
@@ -74,6 +89,10 @@ const groupModal = ref(false)
 const labelModal = ref(false)
 const batchModal = ref(false)
 const checkModal = ref(false)
+/** 打卡月历弹窗 */
+const calModal = ref(false)
+/** 提醒设置弹窗 */
+const remindModal = ref(false)
 const pendingDelete = ref<GoalNode | null>(null)
 
 /** 弹窗里的错误提示（提交失败时显示，不弹系统提示框） */
@@ -370,6 +389,187 @@ function countdownView(d: number | null): { prefix: string; num: string; unit: s
 }
 
 const countdown = computed(() => countdownView(selectedDays.value))
+
+/* ------------------------------------------------------------------
+   打卡与提醒（v3.1）：只接待选中的是「目标」时展示
+   ------------------------------------------------------------------ */
+
+/** 当前打卡目标 id：选中的是分组时为空，打卡卡整体隐藏 */
+const checkinGoalId = computed(() =>
+  selected.value?.kind === 'goal' ? selected.value.id : ''
+)
+
+/** 今天的日期，模板里显示与比较共用 */
+const today = computed(() => todayISO())
+
+const todayChecked = computed(() =>
+  checkinGoalId.value ? isChecked(checkinGoalId.value, today.value) : false
+)
+
+/** 连续打卡天数 */
+const streakDays = computed(() =>
+  checkinGoalId.value ? checkinStreak(checkinGoalId.value) : 0
+)
+
+/** 本月打卡天数 */
+const monthChecked = computed(() => {
+  if (!checkinGoalId.value) return 0
+  const now = new Date()
+  return checkinMonthCount(checkinGoalId.value, now.getFullYear(), now.getMonth())
+})
+
+/** 近 7 天格子 */
+const weekDays = computed(() =>
+  checkinGoalId.value ? recentCheckinDays(checkinGoalId.value, 7) : []
+)
+const WEEK_CN = ['日', '一', '二', '三', '四', '五', '六']
+function weekLabel(date: string): string {
+  return WEEK_CN[new Date(date + 'T00:00:00').getDay()]
+}
+function dayNumber(date: string): number {
+  return Number(date.slice(-2))
+}
+
+/** 今日打卡按钮：切换后 store 自动落盘，界面靠响应式自动刷新 */
+async function onToggleToday(): Promise<void> {
+  if (!checkinGoalId.value) return
+  await toggleCheckin(checkinGoalId.value, today.value)
+}
+
+/** 月历弹窗：打开时定位到本月 */
+const calCursor = reactive({ year: new Date().getFullYear(), month: new Date().getMonth() })
+function openCalendar(): void {
+  if (!checkinGoalId.value) return
+  const now = new Date()
+  calCursor.year = now.getFullYear()
+  calCursor.month = now.getMonth()
+  calModal.value = true
+}
+function shiftMonth(step: number): void {
+  const d = new Date(calCursor.year, calCursor.month + step, 1)
+  calCursor.year = d.getFullYear()
+  calCursor.month = d.getMonth()
+}
+
+/** 月历格子：周日起，out 表示不属于本月 */
+const calCells = computed(() => {
+  const id = checkinGoalId.value
+  const first = new Date(calCursor.year, calCursor.month, 1).getDay()
+  const total = new Date(calCursor.year, calCursor.month + 1, 0).getDate()
+  const cells: {
+    date: string
+    day: number
+    out: boolean
+    checked: boolean
+    missed: boolean
+    today: boolean
+  }[] = []
+  const iso = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+  for (let i = 0; i < first; i += 1) {
+    const d = new Date(calCursor.year, calCursor.month, 1 - (first - i))
+    cells.push({ date: iso(d), day: d.getDate(), out: true, checked: false, missed: false, today: false })
+  }
+  for (let day = 1; day <= total; day += 1) {
+    const date = `${calCursor.year}-${String(calCursor.month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    cells.push({
+      date,
+      day,
+      out: false,
+      checked: id ? isChecked(id, date) : false,
+      missed: id ? isMissed(id, date) : false,
+      today: date === today.value
+    })
+  }
+  while (cells.length % 7 !== 0) {
+    const last = new Date(calCursor.year, calCursor.month, cells.length - first + 1)
+    cells.push({
+      date: iso(last),
+      day: last.getDate(),
+      out: true,
+      checked: false,
+      missed: false,
+      today: false
+    })
+  }
+  return cells
+})
+
+/** 点月历格子补卡 / 取消；未来日期与相邻月的格子不允许操作 */
+async function onCalendarPick(cell: { date: string; out: boolean }): Promise<void> {
+  if (!checkinGoalId.value || cell.out) return
+  if (cell.date > today.value) return
+  await toggleCheckin(checkinGoalId.value, cell.date)
+}
+
+/** 近 7 天格子的点击：同样不允许给未来日期打卡 */
+async function onWeekPick(date: string): Promise<void> {
+  if (!checkinGoalId.value || date > today.value) return
+  await toggleCheckin(checkinGoalId.value, date)
+}
+
+/* ---- 提醒设置弹窗 ---- */
+
+/** 打开提醒设置 */
+function openRemind(): void {
+  remindModal.value = true
+}
+
+/** 提醒列表：当前目标相关的排最前，但不显示任何「当前」标识 */
+const remindList = computed(() => sortedReminders(checkinGoalId.value || null))
+
+/** 目标下拉选项：全部目标 + 每个具体目标 */
+const remindScopeOptions = computed(() => [
+  { value: 'all', label: '全部目标' },
+  ...goals.nodes.filter((n) => n.kind === 'goal').map((n) => ({ value: n.id, label: n.name }))
+])
+
+/** 概览统计 */
+const remindEnabledCount = computed(() => goals.reminders.times.filter((r) => r.on).length)
+const remindCoveredGoals = computed(() =>
+  new Set(goals.reminders.times.filter((r) => r.on).map((r) => r.scope)).size
+)
+
+/** 新增一条提醒：默认落在当前目标、早上 8 点 */
+async function onAddReminder(): Promise<void> {
+  await addReminder({ time: '08:00', scope: checkinGoalId.value || 'all', on: true })
+}
+async function onRemindTime(id: string, time: string): Promise<void> {
+  await updateReminder(id, { time })
+}
+async function onRemindScope(id: string, scope: string): Promise<void> {
+  await updateReminder(id, { scope })
+}
+async function onRemindToggle(id: string, on: boolean): Promise<void> {
+  await updateReminder(id, { on })
+}
+async function onRemindDelete(id: string): Promise<void> {
+  await removeReminder(id)
+}
+async function onRemindEnabled(enabled: boolean): Promise<void> {
+  await setRemindersEnabled(enabled)
+}
+async function onSnoozeChange(value: string): Promise<void> {
+  await setSnooze(Number(value))
+}
+
+/** 稍后提醒分钟数的下拉选项 */
+const snoozeOptions = [
+  { value: '5', label: '5 分钟' },
+  { value: '10', label: '10 分钟' },
+  { value: '30', label: '30 分钟' },
+  { value: '60', label: '60 分钟' }
+]
+
+/** 预览通知效果：直接弹出带按钮的系统级提醒窗口 */
+function previewAlert(): void {
+  const payload: CheckinAlertPayload = {
+    scope: checkinGoalId.value || 'all',
+    time: goals.reminders.times[0]?.time ?? today.value
+  }
+  window.orbit.goals.previewAlert(payload)
+}
 
 /** 分组的子节点需要 childrenOf，单独包一层避免模板里到处写 store 调用 */
 function childrenOf(parentId: string | null): GoalNode[] {
@@ -983,6 +1183,8 @@ function useCount(id: string): number {
  */
 function onKeydown(e: KeyboardEvent): void {
   if (e.key !== 'Escape') return
+  if (calModal.value) { calModal.value = false; return }
+  if (remindModal.value) { remindModal.value = false; return }
   if (renamingId.value) cancelRename()
   else if (editing.value) cancelEdit()
   else if (ctxMenu.visible) hideContextMenu()
@@ -1489,6 +1691,51 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <!-- 打卡卡（v3.1）：今日勾选 + 连续天数 + 近 7 天格子；分组不显示 -->
+          <div v-if="checkinGoalId" class="ck-card">
+            <div class="ck-top">
+              <div class="ck-today">
+                <div class="ck-cap">今日打卡</div>
+                <button
+                  class="ck-toggle"
+                  :class="{ done: todayChecked }"
+                  type="button"
+                  :aria-pressed="todayChecked"
+                  @click="onToggleToday"
+                >
+                  <span class="ck-box" />
+                  <span>{{ todayChecked ? '今日已打卡' : '点击打卡' }}</span>
+                  <span class="ck-date">{{ today }}</span>
+                </button>
+              </div>
+              <div class="ck-streak">
+                <div><span class="n">{{ streakDays }}</span><span class="u">天</span></div>
+                <div class="sub">连续打卡 · 本月 {{ monthChecked }} 天</div>
+              </div>
+            </div>
+
+            <div class="ck-week">
+              <div
+                v-for="d in weekDays"
+                :key="d.date"
+                class="ck-day"
+                :class="{ missed: d.missed, today: d.date === today }"
+                :title="d.date"
+                @click="onWeekPick(d.date)"
+              >
+                <div class="w">{{ weekLabel(d.date) }}</div>
+                <div class="d">{{ dayNumber(d.date) }}</div>
+                <div class="dot" :class="{ done: d.checked }" />
+                <div v-if="d.missed" class="miss-tag">缺卡</div>
+              </div>
+            </div>
+
+            <div class="ck-foot">
+              <button class="cal-btn" type="button" @click="openCalendar">查看打卡月历 ›</button>
+              <button class="cal-btn" type="button" @click="openRemind">打卡提醒设置 ›</button>
+            </div>
+          </div>
+
           <!-- 数量统计：笔记数现算，导图与错题要等对应模块落地 -->
           <div class="sd-counts">
             <div class="c"><span class="n">{{ selectedNoteCount }}</span><span class="l">篇笔记</span></div>
@@ -1822,6 +2069,112 @@ onUnmounted(() => {
 
       <template #foot>
         <button class="o-btn" @click="checkModal = false">关闭</button>
+      </template>
+    </AppModal>
+
+    <!-- ---------- 打卡月历：点日期补卡 / 取消，缺卡直接标在格子上 ---------- -->
+    <AppModal v-if="calModal" title="打卡月历" @close="calModal = false">
+      <div class="cal-head">
+        <div class="cal-title">{{ calCursor.year }} 年 {{ calCursor.month + 1 }} 月</div>
+        <div class="cal-nav">
+          <button type="button" title="上个月" @click="shiftMonth(-1)">‹</button>
+          <button type="button" title="下个月" @click="shiftMonth(1)">›</button>
+        </div>
+      </div>
+      <div class="cal-grid">
+        <div v-for="w in WEEK_CN" :key="w" class="cal-wd">{{ w }}</div>
+        <div
+          v-for="cell in calCells"
+          :key="cell.date"
+          class="cal-cell"
+          :class="{ out: cell.out, today: cell.today, done: cell.checked, missed: cell.missed }"
+          :title="cell.date"
+          @click="onCalendarPick(cell)"
+        >
+          {{ cell.day }}
+          <span v-if="cell.missed" class="miss-tag">缺卡</span>
+        </div>
+      </div>
+      <div class="cal-legend">
+        <span><i class="done" />已打卡</span>
+        <span><i class="today" />今天</span>
+        <span><i class="miss" />缺卡</span>
+      </div>
+      <template #foot>
+        <button class="o-btn" @click="calModal = false">关闭</button>
+      </template>
+    </AppModal>
+
+    <!-- ---------- 提醒设置：概览 + 多条提醒 + 自定义时间滚轮 ---------- -->
+    <AppModal v-if="remindModal" title="打卡提醒" wide @close="remindModal = false">
+      <div class="rm-summary">
+        <div class="it">
+          <div class="sw-row">
+            <button
+              class="switch"
+              :class="{ on: goals.reminders.enabled }"
+              type="button"
+              aria-label="开关提醒"
+              @click="onRemindEnabled(!goals.reminders.enabled)"
+            />
+            <span class="v">{{ goals.reminders.enabled ? '已开启' : '已关闭' }}</span>
+          </div>
+          <div class="k">定时提醒</div>
+        </div>
+        <div class="it">
+          <div class="v">{{ remindEnabledCount }}</div>
+          <div class="k">启用提醒</div>
+        </div>
+        <div class="it">
+          <div class="v">{{ remindCoveredGoals }}</div>
+          <div class="k">覆盖目标</div>
+        </div>
+      </div>
+
+      <div class="rm-sec-title">
+        <span>提醒时间</span><span class="ln" />
+        <button class="o-btn rm-add" type="button" @click="onAddReminder">＋ 添加</button>
+      </div>
+      <div class="rm-list">
+        <div v-for="r in remindList" :key="r.id" class="rm-row" :class="{ off: !r.on }">
+          <span class="rm-idx">•</span>
+          <TimeWheel :model-value="r.time" @update:model-value="(v) => onRemindTime(r.id, v)" />
+          <Select
+            :model-value="r.scope"
+            :options="remindScopeOptions"
+            placeholder="选择目标"
+            @update:model-value="(v) => onRemindScope(r.id, v)"
+          />
+          <button
+            class="switch"
+            :class="{ on: r.on }"
+            type="button"
+            title="启用 / 停用"
+            @click="onRemindToggle(r.id, !r.on)"
+          />
+          <button class="rm-del" type="button" title="删除这条提醒" @click="onRemindDelete(r.id)">✕</button>
+        </div>
+        <div v-if="!remindList.length" class="rm-empty">还没有提醒，点右上角「添加」新建一条。</div>
+      </div>
+
+      <div class="rm-footrow">
+        <span class="lbl">「稍后提醒」延后</span>
+        <div class="rm-snooze">
+          <Select
+            :model-value="String(goals.reminders.snooze)"
+            :options="snoozeOptions"
+            @update:model-value="onSnoozeChange"
+          />
+        </div>
+        <span class="lbl dim">后再次提醒</span>
+      </div>
+      <p class="rm-hint">
+        到点后系统会弹出通知卡片，窗口最小化到托盘时同样可见，可直接勾选目标打卡。
+      </p>
+
+      <template #foot>
+        <button class="o-btn" type="button" @click="previewAlert">预览通知效果</button>
+        <button class="o-btn dark" type="button" @click="remindModal = false">完成</button>
       </template>
     </AppModal>
 
@@ -2653,6 +3006,263 @@ onUnmounted(() => {
 .sd-note.empty {
   color: var(--ink-4);
 }
+
+/* ---------- 打卡卡 ---------- */
+.ck-card {
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 13px 16px;
+}
+.ck-top { display: flex; align-items: center; gap: 20px; }
+.ck-today { flex: 1; min-width: 0; }
+.ck-cap {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--ink-4);
+  margin-bottom: 6px;
+}
+.ck-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 38px;
+  padding: 0 14px 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ck-toggle:hover { background: var(--hover); border-color: var(--ink-4); color: var(--ink); }
+.ck-toggle.done { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.ck-box {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border: 1.5px solid currentColor;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ck-toggle.done .ck-box::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translateY(-1px);
+}
+.ck-date { font-family: var(--font-mono); font-size: 11px; color: var(--ink-4); margin-left: 2px; }
+.ck-toggle.done .ck-date { color: var(--ink-3); }
+.ck-streak { text-align: right; min-width: 112px; }
+.ck-streak .n {
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+.ck-streak .u { font-size: 11.5px; color: var(--ink-3); margin-left: 3px; }
+.ck-streak .sub { font-size: 10.5px; color: var(--ink-4); margin-top: 4px; }
+
+.ck-week {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line-soft);
+}
+.ck-day {
+  flex: 1;
+  text-align: center;
+  cursor: pointer;
+  padding: 2px 0;
+  border-radius: 7px;
+}
+.ck-day:hover { background: var(--hover); }
+.ck-day .w { font-family: var(--font-mono); font-size: 10px; color: var(--ink-4); }
+.ck-day .d { font-family: var(--font-mono); font-size: 12.5px; color: var(--ink-2); margin: 3px 0; }
+.ck-day .dot {
+  width: 12px;
+  height: 12px;
+  margin: 0 auto;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.ck-day .dot.done { background: var(--ink); border-color: var(--ink); }
+.ck-day .miss-tag, .cal-cell .miss-tag {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--ink-4);
+  letter-spacing: 0.02em;
+}
+.ck-day .miss-tag { margin-top: 2px; }
+.ck-day.missed .d { color: var(--ink-4); }
+.ck-day.today .d { color: var(--ink); font-weight: 600; }
+.ck-day.today .w::after {
+  content: '';
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--ink);
+  margin: 2px auto 0;
+}
+.ck-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 9px; }
+.ck-foot .cal-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 0;
+}
+.ck-foot .cal-btn:hover { color: var(--ink); }
+
+/* ---------- 打卡月历 ---------- */
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.cal-title { font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--ink); }
+.cal-nav { display: flex; gap: 6px; }
+.cal-nav button {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink-2);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+.cal-nav button:hover { border-color: var(--ink-3); }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.cal-wd { text-align: center; font-family: var(--font-mono); font-size: 10px; color: var(--ink-4); padding: 6px 0; }
+.cal-cell {
+  position: relative;
+  aspect-ratio: 1;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.cal-cell:hover { background: var(--hover); }
+.cal-cell.out { color: var(--ink-4); opacity: 0.4; }
+.cal-cell.today { border-color: var(--ink); }
+.cal-cell.done { background: var(--ink); color: var(--paper); }
+.cal-cell.done::after {
+  content: '';
+  position: absolute;
+  bottom: 5px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--paper);
+}
+.cal-cell.missed .miss-tag { position: absolute; bottom: 4px; left: 0; right: 0; font-size: 8.5px; }
+.cal-cell.missed { color: var(--ink-4); }
+.cal-legend {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.cal-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.cal-legend i { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line); display: inline-block; }
+.cal-legend i.done { background: var(--ink); border-color: var(--ink); }
+.cal-legend i.today { border-color: var(--ink); background: var(--paper); }
+.cal-legend i.miss { background: var(--line-soft); border-color: var(--line); opacity: 0.7; }
+
+/* ---------- 提醒设置弹窗 ---------- */
+.rm-summary {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 20px;
+}
+.rm-summary .it { flex: 1; padding: 13px 16px; border-right: 1px solid var(--line-soft); }
+.rm-summary .it:last-child { border-right: none; }
+.rm-summary .v { font-family: var(--font-mono); font-size: 21px; color: var(--ink); line-height: 1.1; }
+.rm-summary .k { font-size: 10.5px; color: var(--ink-4); margin-top: 5px; }
+.rm-summary .sw-row { display: flex; align-items: center; gap: 10px; }
+.rm-summary .sw-row .v { font-family: inherit; font-size: 13px; font-weight: 600; }
+.rm-sec-title { display: flex; align-items: center; gap: 8px; font-size: 11px; letter-spacing: 0.06em; color: var(--ink-3); margin: 0 0 9px; }
+.rm-sec-title .ln { flex: 1; height: 1px; background: var(--line-soft); }
+.rm-add { height: 26px; padding: 0 9px; font-size: 11px; }
+
+.rm-list { border: 1px solid var(--line); border-radius: var(--radius); overflow: visible; }
+.rm-row { display: flex; align-items: center; gap: 10px; padding: 11px 13px; border-bottom: 1px solid var(--line-soft); }
+.rm-row:last-child { border-bottom: none; }
+.rm-row.off :deep(.tw-btn) { opacity: 0.5; }
+.rm-idx { font-family: var(--font-mono); font-size: 10px; color: var(--ink-4); width: 15px; flex-shrink: 0; }
+.rm-del {
+  border: none;
+  background: transparent;
+  color: var(--ink-4);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.rm-del:hover { background: var(--line-soft); color: var(--ink); }
+.rm-empty { padding: 22px 13px; text-align: center; font-size: 12px; color: var(--ink-4); }
+/* 目标下拉吃掉中间的空白，开关和删除按钮自然贴到最右侧 */
+.rm-row :deep(.sel) { flex: 1; min-width: 0; }
+.rm-row :deep(.sel-btn) { width: 100%; min-width: 0; height: 34px; }
+.rm-snooze :deep(.sel) { flex: 1; min-width: 0; }
+.rm-snooze :deep(.sel-btn) { width: 100%; min-width: 0; height: 34px; }
+.rm-row .switch {
+  margin-left: auto;
+  transform: scale(0.86);
+  transform-origin: right center;
+}
+
+.switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--line);
+  border: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+}
+.switch.on { background: var(--ink); }
+.switch.on::after { transform: translateX(16px); }
+
+.rm-footrow { display: flex; align-items: center; gap: 10px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
+.rm-footrow .lbl { font-size: 12px; color: var(--ink-2); white-space: nowrap; }
+.rm-footrow .lbl.dim { color: var(--ink-4); }
+.rm-snooze { width: 118px; flex-shrink: 0; }
+.rm-hint { font-size: 11px; color: var(--ink-4); line-height: 1.65; margin-top: 12px; }
 
 .sd-counts {
   display: flex;
