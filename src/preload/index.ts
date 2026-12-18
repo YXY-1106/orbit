@@ -202,8 +202,15 @@ const api = {
   },
 
   notes: {
-    /** 工作台「最近笔记」：按修改时间倒序取若干篇 */
-    recent: (limit?: number): Promise<RecentNote[]> => ipcRenderer.invoke('notes:recent', limit),
+    /**
+     * 最近笔记：按 max(修改时间, 打开时间) 倒序取若干篇。
+     * dir 可选：传工作区相对目录则只看该目录（目标详情），不传看全工作区（工作台）。
+     */
+    recent: (limit?: number, dir?: string): Promise<RecentNote[]> =>
+      ipcRenderer.invoke('notes:recent', limit, dir),
+    /** 记一次笔记打开（W03）：void 调用即可，失败不影响打开笔记 */
+    recordVisit: (relPath: string): Promise<void> =>
+      ipcRenderer.invoke('notes:recordVisit', relPath),
     read: (relPath: string): Promise<{ ok: boolean; doc?: NoteDoc; error?: string }> =>
       ipcRenderer.invoke('notes:read', relPath),
     write: (

@@ -19,6 +19,7 @@ import {
   loadGoals,
   moveNode,
   noteCountUnder,
+  relativeTime,
   removeNode,
   renameNode,
   setFilter,
@@ -30,7 +31,14 @@ import {
   visibleChildren,
   type GoalDraft
 } from '../stores/goals'
-import type { DirCheckResult, GoalLabel, GoalNode, LabelTone } from '../../../shared/types'
+import { notes } from '../stores/notes'
+import type {
+  DirCheckResult,
+  GoalLabel,
+  GoalNode,
+  LabelTone,
+  RecentNote
+} from '../../../shared/types'
 
 /**
  * 目标模块（v2.1）：多层树 + 网格两种视图、目标详情、标记字典、检查目录。
@@ -192,8 +200,53 @@ function revealInFileManager(node: GoalNode): void {
   }
 }
 
+/** 最近笔记（S19）：按当前目标关联目录取 5 条；工作台那份是全工作区，互不影响 */
+const RECENT_LIMIT = 5
+const recent = ref<RecentNote[]>([])
+/** 请求序号：快速切目标时，只让最后一次请求的结果生效，避免旧结果盖掉新目标 */
+let recentSeq = 0
+
+async function loadRecent(dir?: string): Promise<void> {
+  const seq = ++recentSeq
+  if (!workspace.root) {
+    recent.value = []
+    return
+  }
+  try {
+    const list = await window.orbit.notes.recent(RECENT_LIMIT, dir)
+    // 只有最后一次请求才写回：换目标后旧目录的迟到结果必须丢弃
+    if (seq === recentSeq) recent.value = list
+  } catch {
+    if (seq === recentSeq) recent.value = []
+  }
+}
+
+/** 按当前选中目标的关联目录重取；未关联目录的目标直接清空 */
+function loadRecentForSelected(): void {
+  const node = selected.value
+  if (node?.kind === 'goal' && node.path) void loadRecent(node.path)
+  else {
+    recentSeq++
+    recent.value = []
+  }
+}
+
+/** 点最近笔记：切到笔记页并直接打开这一篇（与工作台同款链路） */
+function openRecentNote(relPath: string): void {
+  notes.pendingOpen = relPath
+  emit('navigate', 'notes')
+}
+
+/** 「查看全部」：跳到笔记页并定位到当前目标的关联目录 */
+function revealGoalDir(): void {
+  const node = findNode(goals.selectedId)
+  if (node?.kind === 'goal' && node.path) notes.pendingRevealDir = node.path
+  emit('navigate', 'notes')
+}
+
 onMounted(() => {
   void loadGoals()
+  loadRecentForSelected()
   offChanged = window.orbit.goals.onChanged(() => {
     // 其他窗口改了目标：重新读一遍，保持三处一致
     void loadGoals(true)
@@ -213,6 +266,7 @@ watch(
     collapsed.value = new Set()
     editing.value = false
     void loadGoals(true)
+    loadRecentForSelected()
   }
 )
 
@@ -263,6 +317,16 @@ const groupSelectOptions = computed(() => [
 
 /** 当前选中节点；数据被替换后重新计算，避免拿到旧对象 */
 const selected = computed(() => findNode(goals.selectedId))
+
+/**
+ * 切换目标 / 目标换了关联目录时，重取该目录的最近笔记。
+ * 直接监听选中目标的 path：未关联目录的目标得到 undefined，会清空列表。
+ * loadGoals 异步完成后 selected 从无到有，也会被这里覆盖到。
+ */
+watch(
+  () => (selected.value?.kind === 'goal' ? selected.value.path : null),
+  () => loadRecentForSelected()
+)
 
 /** 选中的是分组还是目标 */
 const selectedIsGroup = computed(() => selected.value?.kind === 'group')
@@ -1427,6 +1491,22 @@ onUnmounted(() => {
             <div class="c"><span class="n">{{ selectedNoteCount }}</span><span class="l">篇笔记</span></div>
             <div class="c"><span class="n">—</span><span class="l">张导图</span></div>
             <div class="c"><span class="n">—</span><span class="l">道错题</span></div>
+          </div>
+
+          <!-- 最近笔记（S19）：只看当前目标关联目录；工作台那份是全工作区，互不影响 -->
+          <div v-if="selected.path" class="sd-sec">
+            <h3>最近笔记<span class="more" @click="revealGoalDir">查看全部 ›</span></h3>
+            <div v-if="recent.length" class="recent">
+              <div v-for="item in recent" :key="item.relPath" class="row" @click="openRecentNote(item.relPath)">
+                <div class="title">{{ item.title }}</div>
+                <div class="path">{{ item.dir || '根目录' }}</div>
+                <div class="time">{{ relativeTime(item.mtimeMs) }}</div>
+                <div class="go">›</div>
+              </div>
+            </div>
+            <p v-else class="sd-note empty">
+              {{ workspace.root ? '这个目录里还没有笔记。' : '打开一个工作区后，这里会列出最近看过的笔记。' }}
+            </p>
           </div>
 
           <div class="sd-sec">
@@ -3177,5 +3257,70 @@ onUnmounted(() => {
   .bar .cnt {
     display: none;
   }
+}
+
+/* 最近笔记（S19/W03）：与工作台同款，用 .recent 限定避免撞到树行的 .row */
+.recent {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.recent .row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  cursor: pointer;
+  transition: background 0.14s;
+}
+
+.recent .row:last-child {
+  border-bottom: none;
+}
+
+.recent .row:hover {
+  background: var(--hover);
+}
+
+.recent .row .title {
+  font-size: 14px;
+  font-weight: 500;
+  flex-shrink: 0;
+  min-width: 140px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent .row .path {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent .row .time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.recent .row .go {
+  color: var(--ink-4);
+  font-size: 14px;
+  transition: transform 0.15s, color 0.15s;
+}
+
+.recent .row:hover .go {
+  transform: translateX(3px);
+  color: var(--ink);
 }
 </style>

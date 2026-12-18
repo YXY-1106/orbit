@@ -358,13 +358,21 @@ export interface GoalsSnapshot {
   countdowns: CountdownsFile
 }
 
-/** 最近编辑的笔记条目（工作台 W02） */
+/** 最近编辑 / 打开的笔记条目（工作台 W02、S19） */
 export interface RecentNote {
   relPath: string
   title: string
   /** 所在目录，用于展示路径 */
   dir: string
+  /** 最后交互时间：max(磁盘修改时间, 最近打开时间)，用于排序与展示 */
   mtimeMs: number
+}
+
+/** 笔记访问记录文件：工作区 .orbit/recent-notes.json（W03） */
+export interface RecentVisitsFile {
+  version: number
+  /** 每项 = 一篇笔记最近一次被打开的时间戳（ms），按 openedAt 倒序 */
+  items: { relPath: string; openedAt: number }[]
 }
 
 /** 检查目录结果：三类差异，全部只读（需求 S15） */

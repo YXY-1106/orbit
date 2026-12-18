@@ -58,6 +58,11 @@ export const notes = reactive({
    */
   pendingOpen: null as string | null,
   /**
+   * 别的页面要求定位到某个目录（目标详情「查看全部」走这里）。
+   * 笔记页读到后展开父链、滚动定位并清空。
+   */
+  pendingRevealDir: null as string | null,
+  /**
    * 启动恢复：要求编辑器把光标与滚动放回上次的位置，放完由编辑器清空。
    * 之所以不直接调编辑器方法，是因为快照在 App 里读出来时编辑器往往还没挂载。
    */
@@ -212,13 +217,22 @@ function parseOutline(text: string): OutlineItem[] {
   return out
 }
 
+/**
+ * 记一次打开（W03）。void 调用、不 await——写记录失败不该卡住或打断打开笔记。
+ * 会话恢复等批量重开传 recordVisit=false，避免启动时把一堆笔记顶到「最近」。
+ */
+function touchVisit(relPath: string, recordVisit: boolean): void {
+  if (recordVisit) void window.orbit.notes.recordVisit(relPath)
+}
+
 /** 打开笔记：已在标签里就切过去，否则读盘建标签 */
-export async function openNote(relPath: string): Promise<void> {
+export async function openNote(relPath: string, recordVisit = true): Promise<void> {
   const existing = notes.tabs.find((t) => t.relPath === relPath)
   if (existing) {
     notes.active = relPath
     notes.outline = parseOutline(getText(relPath))
     syncEncoding(relPath)
+    touchVisit(relPath, recordVisit)
     return
   }
 
@@ -242,6 +256,7 @@ export async function openNote(relPath: string): Promise<void> {
     notes.outline = parseOutline(res.doc.content)
     notes.saveState = 'saved'
     syncEncoding(relPath)
+    touchVisit(relPath, recordVisit)
 
     // 草稿与磁盘不同才提示恢复，避免每次打开都弹一次
     const draft = readDraft(relPath)
@@ -256,11 +271,12 @@ export async function openNote(relPath: string): Promise<void> {
   }
 }
 
-export function setActive(relPath: string): void {
+export function setActive(relPath: string, recordVisit = true): void {
   notes.active = relPath
   notes.selected = relPath
   notes.outline = parseOutline(getText(relPath))
   syncEncoding(relPath)
+  touchVisit(relPath, recordVisit)
 }
 
 /** 当前标签是笔记还是只读文件（界面据此决定显示编辑器还是文件查看器） */
@@ -302,7 +318,8 @@ export async function restoreTabs(tabs: SessionTab[], active: string | null): Pr
     const node = findNode(workspace.tree, tab.relPath)
     if (!node || node.type !== 'file') continue
     if (tab.kind === 'file') openFile(tab.relPath)
-    else await openNote(tab.relPath)
+    // 会话恢复是"上次开着的"，不是这次主动看的，不计入最近笔记
+    else await openNote(tab.relPath, false)
   }
 
   if (!active) return false

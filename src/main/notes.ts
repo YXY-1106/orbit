@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from 'path'
 import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { atomicWriteFile } from '../core/fs/atomicWrite'
 import { newNoteContent } from '../core/doc/note'
+import { readVisits, recordVisit } from '../core/meta/visits'
 import { getSessionRoot, hasSessionRoot } from './session'
 import { rememberWrite } from './writeTrack'
 import { resolveAssetRel } from './assets'
@@ -99,15 +100,36 @@ async function readNote(rel: string): Promise<NoteDoc> {
 }
 
 /**
- * 最近编辑的笔记（工作台 W02）。
- * 参数 limit：最多返回多少篇，工作台取 5 篇。
- * 返回：按修改时间倒序的笔记条目；扫描失败时返回空数组，工作台显示空状态而不是报错。
+ * 最近交互的笔记（工作台 W02 / 目标详情 S19）。
+ * 参数 limit：最多返回多少篇，两处都取 5 篇。
+ * 参数 dir：可选的工作区相对目录；给了就只扫这个目录（含子目录），不给则扫整个工作区。
+ *   目标详情传关联目录，实现"各看各的"；工作台不传，保持全工作区视角。
+ * 返回的 relPath 始终是工作区相对路径，界面点开笔记直接用。
+ * 排序：max(磁盘修改时间, 最近一次打开时间) 倒序——只看不写的笔记也能浮上来（W06）。
+ * 返回的 mtimeMs 也是这个"最后交互时间"，界面 relativeTime 直接显示它，顺序与时间一致。
+ * 扫描失败 / dir 无效时返回空数组，界面显示空状态而不是报错。
  */
-async function recentNotes(limit: number): Promise<RecentNote[]> {
+async function recentNotes(limit: number, dir?: string): Promise<RecentNote[]> {
   const root = getSessionRoot()
-  const found: { rel: string; mtimeMs: number }[] = []
+  const visits = await readVisits(root)
+  const openedAt = new Map(visits.items.map((it) => [it.relPath, it.openedAt]))
+  const found: { rel: string; sortAt: number }[] = []
   // 深目录也可能有笔记，但过深的递归在超大工作区会拖慢启动，限 12 层足够
   const MAX_DEPTH = 12
+
+  // 扫描起点：给了 dir 就从该目录开始，relDir 前缀也带上，保证 relPath 是工作区相对的
+  let startAbs = root
+  let startRel = ''
+  if (dir) {
+    try {
+      startAbs = relToAbs(dir)          // 复用越界 / 保留目录校验
+      startRel = String(dir).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      // 目录可能已被改名或删除（S15）：存在才扫，否则直接给空列表
+      if (!await exists(startAbs)) return []
+    } catch {
+      return []
+    }
+  }
 
   async function walk(absDir: string, relDir: string, depth: number): Promise<void> {
     if (depth > MAX_DEPTH) return
@@ -125,22 +147,26 @@ async function recentNotes(limit: number): Promise<RecentNote[]> {
         await walk(abs, rel, depth + 1)
       } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
         const stat = await fs.stat(abs).catch(() => null)
-        if (stat) found.push({ rel, mtimeMs: stat.mtimeMs })
+        if (stat) {
+          // 打开过就取较新的那个时间；没打开过就是修改时间
+          const sortAt = Math.max(stat.mtimeMs, openedAt.get(rel) ?? 0)
+          found.push({ rel, sortAt })
+        }
       }
     }
   }
 
-  await walk(root, '', 0)
-  found.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  await walk(startAbs, startRel, 0)
+  found.sort((a, b) => b.sortAt - a.sortAt)
 
-  return found.slice(0, Math.max(1, Math.round(limit))).map(({ rel, mtimeMs }) => {
+  return found.slice(0, Math.max(1, Math.round(limit))).map(({ rel, sortAt }) => {
     const name = rel.split('/').pop() ?? rel
     const i = rel.lastIndexOf('/')
     return {
       relPath: rel,
       title: name.replace(/\.md$/i, ''),
       dir: i === -1 ? '' : rel.slice(0, i),
-      mtimeMs
+      mtimeMs: sortAt
     }
   })
 }
@@ -457,14 +483,26 @@ async function openWithSystem(rel: string): Promise<NoteMutationResult> {
 
 /** 注册笔记相关 IPC，由主进程入口调用 */
 export function registerNotesIpc(): void {
-  // 工作台「最近笔记」：没有打开工作区时返回空列表，界面走空状态
-  ipcMain.handle('notes:recent', async (_e, limit: unknown) => {
+  // 工作台 / 目标详情「最近笔记」：没有打开工作区时返回空列表，界面走空状态
+  // dir 可选：目标详情传关联目录只看自己，工作台不传看全工作区
+  ipcMain.handle('notes:recent', async (_e, limit: unknown, dir?: unknown) => {
     if (!hasSessionRoot()) return []
     const n = typeof limit === 'number' && Number.isFinite(limit) ? limit : 5
+    const d = typeof dir === 'string' && dir ? dir : undefined
     try {
-      return await recentNotes(n)
+      return await recentNotes(n, d)
     } catch {
       return []
+    }
+  })
+
+  // 记一次笔记打开（W03）：渲染层 void 调用，失败也不打断打开笔记
+  ipcMain.handle('notes:recordVisit', async (_e, rel: unknown) => {
+    if (!hasSessionRoot() || typeof rel !== 'string' || !rel) return
+    try {
+      await recordVisit(getSessionRoot(), rel)
+    } catch {
+      // sidecar 写失败不影响任何主流程
     }
   })
 
