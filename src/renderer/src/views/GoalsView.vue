@@ -200,20 +200,23 @@ function revealInFileManager(node: GoalNode): void {
   }
 }
 
-/** 最近笔记（S19）：按当前目标关联目录取 5 条；工作台那份是全工作区，互不影响 */
+/** 最近笔记（S19）：按当前目标关联目录取 5 条；「查看全部」展开后取该目录全部；工作台那份是全工作区 */
 const RECENT_LIMIT = 5
 const recent = ref<RecentNote[]>([])
+/** 是否已展开显示全部最近笔记 */
+const recentExpanded = ref(false)
 /** 请求序号：快速切目标时，只让最后一次请求的结果生效，避免旧结果盖掉新目标 */
 let recentSeq = 0
 
-async function loadRecent(dir?: string): Promise<void> {
+/** limit <= 0 表示该目录全部；展开状态决定取 5 条还是全部 */
+async function loadRecent(dir: string, limit: number): Promise<void> {
   const seq = ++recentSeq
   if (!workspace.root) {
     recent.value = []
     return
   }
   try {
-    const list = await window.orbit.notes.recent(RECENT_LIMIT, dir)
+    const list = await window.orbit.notes.recent(limit, dir)
     // 只有最后一次请求才写回：换目标后旧目录的迟到结果必须丢弃
     if (seq === recentSeq) recent.value = list
   } catch {
@@ -221,26 +224,26 @@ async function loadRecent(dir?: string): Promise<void> {
   }
 }
 
-/** 按当前选中目标的关联目录重取；未关联目录的目标直接清空 */
+/** 按当前选中目标的关联目录重取；未关联目录的目标直接清空。展开状态切换目标时保留 */
 function loadRecentForSelected(): void {
   const node = selected.value
-  if (node?.kind === 'goal' && node.path) void loadRecent(node.path)
-  else {
+  if (node?.kind === 'goal' && node.path) {
+    void loadRecent(node.path, recentExpanded.value ? 0 : RECENT_LIMIT)
+  } else {
     recentSeq++
     recent.value = []
   }
 }
 
+/** 「查看全部 / 收起」：在本区块切换 5 条与全部，不跳页 */
+function toggleRecentExpanded(): void {
+  recentExpanded.value = !recentExpanded.value
+  loadRecentForSelected()
+}
+
 /** 点最近笔记：切到笔记页并直接打开这一篇（与工作台同款链路） */
 function openRecentNote(relPath: string): void {
   notes.pendingOpen = relPath
-  emit('navigate', 'notes')
-}
-
-/** 「查看全部」：跳到笔记页并定位到当前目标的关联目录 */
-function revealGoalDir(): void {
-  const node = findNode(goals.selectedId)
-  if (node?.kind === 'goal' && node.path) notes.pendingRevealDir = node.path
   emit('navigate', 'notes')
 }
 
@@ -1495,7 +1498,7 @@ onUnmounted(() => {
 
           <!-- 最近笔记（S19）：只看当前目标关联目录；工作台那份是全工作区，互不影响 -->
           <div v-if="selected.path" class="sd-sec">
-            <h3>最近笔记<span class="more" @click="revealGoalDir">查看全部 ›</span></h3>
+            <h3>最近笔记<span class="more" @click="toggleRecentExpanded">{{ recentExpanded ? '收起' : '查看全部' }} ›</span></h3>
             <div v-if="recent.length" class="recent">
               <div v-for="item in recent" :key="item.relPath" class="row" @click="openRecentNote(item.relPath)">
                 <div class="title">{{ item.title }}</div>

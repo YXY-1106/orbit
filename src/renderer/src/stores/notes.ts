@@ -58,11 +58,6 @@ export const notes = reactive({
    */
   pendingOpen: null as string | null,
   /**
-   * 别的页面要求定位到某个目录（目标详情「查看全部」走这里）。
-   * 笔记页读到后展开父链、滚动定位并清空。
-   */
-  pendingRevealDir: null as string | null,
-  /**
    * 启动恢复：要求编辑器把光标与滚动放回上次的位置，放完由编辑器清空。
    * 之所以不直接调编辑器方法，是因为快照在 App 里读出来时编辑器往往还没挂载。
    */

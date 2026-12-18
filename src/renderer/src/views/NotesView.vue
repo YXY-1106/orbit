@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import NoteTree from '../components/NoteTree.vue'
 import MarkdownEditor from '../components/MarkdownEditor.vue'
 import FileViewer from '../components/FileViewer.vue'
@@ -328,32 +328,6 @@ watch(
     void activateNode(rel)
   },
   // 从工作台点进来时笔记页是刚挂载的，值在挂载前就已写入，需要立即执行一次
-  { immediate: true }
-)
-
-/** 树容器 ref，用于「查看全部」定位到目录后滚动到它 */
-const treeListEl = ref<HTMLElement | null>(null)
-
-/**
- * 目标详情「查看全部」：定位到某个目录——展开父链、选中、滚动到可见处。
- * 写完即清，和 pendingOpen 同一套约定。
- */
-watch(
-  () => notes.pendingRevealDir,
-  (rel) => {
-    if (!rel) return
-    notes.pendingRevealDir = null
-    const node = findNode(workspace.tree, rel)
-    if (!node || node.type !== 'dir') return
-    // 展开自身与所有父级，保证这一行会渲染出来
-    expandPath(rel + '/__dummy__')
-    expanded.value.add(rel)
-    notes.selected = rel
-    void nextTick(() => {
-      const row = treeListEl.value?.querySelector(`[data-rel="${CSS.escape(rel)}"]`)
-      row?.scrollIntoView({ block: 'center' })
-    })
-  },
   { immediate: true }
 )
 
@@ -1109,7 +1083,6 @@ onUnmounted(() => {
       </div>
 
       <div
-        ref="treeListEl"
         class="tree-list"
         tabindex="0"
         @focusin="treeFocused = true"

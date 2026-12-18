@@ -140,7 +140,6 @@ function onDrop(e: DragEvent, node: WorkspaceNode) {
       <template v-else>
         <div
           class="row"
-          :data-rel="node.relPath"
           :class="{
             sel: node.relPath === props.selected,
             dir: node.type === 'dir',

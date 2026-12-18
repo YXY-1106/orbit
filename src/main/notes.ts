@@ -101,7 +101,7 @@ async function readNote(rel: string): Promise<NoteDoc> {
 
 /**
  * 最近交互的笔记（工作台 W02 / 目标详情 S19）。
- * 参数 limit：最多返回多少篇，两处都取 5 篇。
+ * 参数 limit：最多返回多少篇；<= 0 表示不限（目标详情「查看全部」展开时用）。
  * 参数 dir：可选的工作区相对目录；给了就只扫这个目录（含子目录），不给则扫整个工作区。
  *   目标详情传关联目录，实现"各看各的"；工作台不传，保持全工作区视角。
  * 返回的 relPath 始终是工作区相对路径，界面点开笔记直接用。
@@ -159,7 +159,9 @@ async function recentNotes(limit: number, dir?: string): Promise<RecentNote[]> {
   await walk(startAbs, startRel, 0)
   found.sort((a, b) => b.sortAt - a.sortAt)
 
-  return found.slice(0, Math.max(1, Math.round(limit))).map(({ rel, sortAt }) => {
+  // limit <= 0 表示不限条数（展开「查看全部」）；正常按上限截断
+  const picked = limit > 0 ? found.slice(0, Math.max(1, Math.round(limit))) : found
+  return picked.map(({ rel, sortAt }) => {
     const name = rel.split('/').pop() ?? rel
     const i = rel.lastIndexOf('/')
     return {
