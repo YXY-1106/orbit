@@ -254,7 +254,9 @@ async function complete(): Promise<void> {
       id: `p${Date.now()}${Math.random().toString(36).slice(2, 6)}`,
       at: Date.now(),
       minutes: pm.settings.focus,
-      task: currentTask()
+      task: currentTask(),
+      // 记录绑定的任务 id：任务详情据此统计「已专注几个番茄」，自定义任务名时不写
+      taskId: st.taskId || undefined
     }
     pm.records.unshift(record)
     if (pm.records.length > 1000) pm.records.length = 1000

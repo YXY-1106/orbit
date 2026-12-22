@@ -90,7 +90,9 @@ function normalizeRecords(raw: unknown): PomodoroRecord[] {
       id,
       at,
       minutes: Math.round(minutes),
-      task: typeof r.task === 'string' ? r.task : '自由专注'
+      task: typeof r.task === 'string' ? r.task : '自由专注',
+      // 保留任务绑定，任务详情按它统计已专注的番茄数
+      taskId: typeof r.taskId === 'string' && r.taskId ? r.taskId : undefined
     })
     if (out.length >= 1000) break
   }

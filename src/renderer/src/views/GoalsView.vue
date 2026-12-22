@@ -46,6 +46,7 @@ import {
   type GoalDraft
 } from '../stores/goals'
 import { notes } from '../stores/notes'
+import * as T from '../stores/tasks'
 import type {
   CheckinAlertPayload,
   DirCheckResult,
@@ -66,6 +67,28 @@ const emit = defineEmits<{
   (e: 'open-workspace'): void
 }>()
 
+/**
+ * 标签调色盘：柔和浅底 + 同色深字，黑白灰界面里唯一的彩色点缀。
+ * 与 shared/types 的 LabelTone、ui.html 草图一一对应。
+ */
+const TAG_COLORS: { tone: LabelTone; name: string; hex: string }[] = [
+  { tone: 'red', name: '红', hex: '#E5705F' },
+  { tone: 'orange', name: '橙', hex: '#E39A4B' },
+  { tone: 'amber', name: '琥珀', hex: '#D9AE3F' },
+  { tone: 'green', name: '绿', hex: '#5BA977' },
+  { tone: 'teal', name: '青', hex: '#49A79C' },
+  { tone: 'blue', name: '蓝', hex: '#5B8DE5' },
+  { tone: 'violet', name: '紫', hex: '#9B72D4' },
+  { tone: 'pink', name: '粉', hex: '#DB709E' },
+  { tone: 'gray', name: '灰', hex: '#8493A8' }
+]
+
+/** 数据里的 tone 值 → CSS class（tone-red 等） */
+const tagClass = (tone: LabelTone): string => `tone-${tone}`
+/** 取色调的十六进制，色板用 */
+const tagHex = (tone: LabelTone): string =>
+  TAG_COLORS.find((c) => c.tone === tone)?.hex ?? '#5B8DE5'
+
 /** 折叠的分组：默认全部展开，只记录被手动收起的分组 */
 const collapsed = ref<Set<string>>(new Set())
 
@@ -80,8 +103,12 @@ const sortOpen = ref(false)
 /** 详情是否处于就地编辑（需求 S16：默认只读） */
 const editing = ref(false)
 
-/** 编辑态「＋ 标签」的候选浮层 */
+/** 详情「＋ 标签」的候选浮层：读态 / 编辑态都能开 */
 const labelPickerOpen = ref(false)
+/** 选择器内联的「新建自定义标签」表单 */
+const tpNewOpen = ref(false)
+const tpName = ref('')
+const tpTone = ref<LabelTone>('blue')
 
 /** 各弹窗的开关 */
 const goalModal = ref(false)
@@ -121,11 +148,16 @@ const renameInput = ref<HTMLInputElement | null>(null)
 /** Enter 提交后输入框会被移除，blur 可能再触发一次，这里保证只提交一次 */
 let renameFinished = false
 
-/** 就地编辑表单 */
-const editForm = reactive({ name: '', exam: '', note: '', labels: [] as string[] })
+/** 就地编辑表单（标签已移到读态直接管理，不再进编辑表单） */
+const editForm = reactive({ name: '', exam: '', note: '' })
 
-/** 新标记草稿 */
-const newLabel = reactive({ name: '', tone: 't2' as LabelTone })
+/** 标签管理弹窗：新建草稿（名称 + 说明 + 颜色） */
+const newLabel = reactive({ name: '', desc: '', tone: 'blue' as LabelTone })
+/** 标签管理：行内编辑 id 与草稿 */
+const editingLabelId = ref<string | null>(null)
+const labelEditDraft = reactive({ name: '', desc: '', tone: 'blue' as LabelTone })
+/** 标签管理：两步确认删除，记住第一次点的是哪个 */
+const pendingLabelDelete = ref<string | null>(null)
 
 /** 检查目录结果 */
 const dirCheck = ref<DirCheckResult | null>(null)
@@ -268,15 +300,18 @@ function openRecentNote(relPath: string): void {
 
 onMounted(() => {
   void loadGoals()
+  void T.loadTasks()
   loadRecentForSelected()
   offChanged = window.orbit.goals.onChanged(() => {
     // 其他窗口改了目标：重新读一遍，保持三处一致
     void loadGoals(true)
   })
+  window.addEventListener('resize', fitTreeLabels)
 })
 
 onUnmounted(() => {
   offChanged?.()
+  window.removeEventListener('resize', fitTreeLabels)
 })
 
 let offChanged: (() => void) | null = null
@@ -288,6 +323,7 @@ watch(
     collapsed.value = new Set()
     editing.value = false
     void loadGoals(true)
+    void T.loadTasks(true)
     loadRecentForSelected()
   }
 )
@@ -295,6 +331,26 @@ watch(
 /* ------------------------------------------------------------------
    树与网格
    ------------------------------------------------------------------ */
+
+/** 树列表容器：渲染后量一下名称有没有被标签挤成省略号 */
+const treeList = ref<HTMLElement | null>(null)
+
+/**
+ * 目标行的标签多了会把名称压成省略号。渲染后逐行量：
+ * 名称一旦被截断，就给这一行加 .labels-below，把标签整组挪到下一行，
+ * 标题始终完整可读（与 ui.html 草图一致）。
+ */
+function fitTreeLabels(): void {
+  const root = treeList.value
+  if (!root) return
+  root.querySelectorAll<HTMLElement>('.st-row.goal').forEach((row) => {
+    row.classList.remove('labels-below')       // 先复位再量
+    const nm = row.querySelector<HTMLElement>('.nm')
+    const meta = row.querySelector<HTMLElement>('.st-meta')
+    if (!nm || !meta || !meta.children.length) return
+    if (nm.scrollWidth > nm.clientWidth + 1) row.classList.add('labels-below')
+  })
+}
 
 /** 树视图的行：按当前筛选与折叠状态摊平，depth 用来缩进 */
 const rows = computed(() => {
@@ -310,6 +366,15 @@ const rows = computed(() => {
   walk(null, 0)
   return out
 })
+
+/**
+ * 树行 / 标签字典变化后重排标签换行（等 DOM 更新完再量）。
+ * 必须放在 rows 定义之后：watch 创建时会立刻求值 getter，提前引用会触发 TDZ 报错，
+ * 进而让整个 GoalsView setup 失败、App 启动流程卡在「正在启动 Orbit…」。
+ */
+watch([() => rows.value, () => goals.labels, () => goals.view], () => {
+  void nextTick(fitTreeLabels)
+}, { deep: true })
 
 /** 网格视图：当前筛选下的所有目标，按默认规则排序 */
 const gridGoals = computed(() => {
@@ -355,6 +420,40 @@ const selectedIsGroup = computed(() => selected.value?.kind === 'group')
 
 /** 选中目标在列表里的笔记数（详情与卡片共用） */
 const selectedNoteCount = computed(() => noteCountUnder(selected.value?.path))
+
+/* ---------- 关联任务：任务详情里「所属目标」绑到当前目标的任务 ---------- */
+const goalTasks = computed(() => {
+  const id = selected.value?.id
+  if (!id || selected.value?.kind !== 'goal') return []
+  return T.allItems()
+    .filter((i) => i.task.goal === id)
+    .sort((a, b) => {
+      const da = a.task.status === 'done' ? 1 : 0
+      const db = b.task.status === 'done' ? 1 : 0
+      if (da !== db) return da - db
+      const ta = a.task.due || a.task.scheduled || '9999-12-31'
+      const tb = b.task.due || b.task.scheduled || '9999-12-31'
+      return ta.localeCompare(tb)
+    })
+})
+
+const goalTaskDone = computed(() => goalTasks.value.filter((i) => i.task.status === 'done').length)
+
+const goalTaskDraft = ref('')
+
+async function addGoalTask(): Promise<void> {
+  const id = selected.value?.id
+  const raw = goalTaskDraft.value.trim()
+  if (!id || !raw) return
+  const created = await T.addTask(raw, { goal: id })
+  if (created) goalTaskDraft.value = ''
+}
+
+function openGoalTask(taskId: string): void {
+  T.setView('all')
+  T.tasks.selectedId = taskId
+  emit('navigate', 'tasks')
+}
 
 /** 选中的分组下的直接子节点 */
 const selectedChildren = computed(() =>
@@ -805,27 +904,25 @@ function onRenameKeydown(e: KeyboardEvent): void {
   }
 }
 
-/** 进入就地编辑：把当前值抄进表单（需求 S16） */
+/** 进入就地编辑：把当前值抄进表单（需求 S16）；标签读态就能改，不进表单 */
 function startEdit(): void {
   const node = selected.value
   if (!node || node.kind !== 'goal') return
   editForm.name = node.name
   editForm.exam = node.exam || ''
   editForm.note = node.note || ''
-  editForm.labels = [...(node.labels ?? [])]
   editing.value = true
   hideContextMenu()
   labelPickerOpen.value = false
 }
 
-/** 结束编辑：标题、日期、备注、标记、目录一次写回 */
+/** 结束编辑：标题、日期、备注一次写回（标签已改为读态直接落盘） */
 async function finishEdit(): Promise<void> {
   const id = selected.value?.id
   if (!id) return
   const ok = await updateGoal(id, {
     exam: editForm.exam,
-    note: editForm.note,
-    labels: editForm.labels
+    note: editForm.note
   })
   if (editForm.name.trim() && editForm.name.trim() !== selected.value?.name) {
     await renameNode(id, editForm.name)
@@ -841,17 +938,44 @@ function cancelEdit(): void {
   modalError.value = ''
 }
 
-/** 编辑态里还没挂上的标记：浮层只列这些，避免重复点 */
-const unusedEditLabels = computed(() =>
-  goals.labels.filter((label) => !editForm.labels.includes(label.id))
-)
+/* ------------------------------------------------------------------
+   目标详情的标签：读态直接增删（不必进编辑态）
+   ------------------------------------------------------------------ */
 
-/** 编辑态切换标记；点候选后把浮层收起来，点 ✕ 只移除 */
-function toggleEditLabel(id: string): void {
-  const i = editForm.labels.indexOf(id)
-  if (i === -1) editForm.labels.push(id)
-  else editForm.labels.splice(i, 1)
+/** 切换「＋ 标签」浮层 */
+function toggleLabelPicker(): void {
+  labelPickerOpen.value = !labelPickerOpen.value
+  tpNewOpen.value = false
+  tpName.value = ''
+  modalError.value = ''
+}
+
+/** 给当前目标挂上 / 摘掉一个标签，直接落盘 */
+async function toggleGoalLabel(id: string): Promise<void> {
+  const node = selected.value
+  if (!node || node.kind !== 'goal') return
+  const labels = [...(node.labels ?? [])]
+  const i = labels.indexOf(id)
+  if (i === -1) labels.push(id)
+  else labels.splice(i, 1)
+  await updateGoal(node.id, { labels })
+}
+
+/** 详情内联「新建自定义标签」：建字典 + 挂到当前目标（已存在则只挂载，不误摘） */
+async function createInlineTag(): Promise<void> {
+  const name = tpName.value.trim()
+  if (!name) { modalError.value = '先填标签名'; return }
+  const ok = await addLabel(name, tpTone.value)
+  if (!ok) { modalError.value = goals.error || '创建标签失败'; return }
+  const created = goals.labels.find((l) => l.name === name)
+  const node = selected.value
+  if (created && node?.kind === 'goal' && !(node.labels ?? []).includes(created.id)) {
+    await toggleGoalLabel(created.id)
+  }
+  tpName.value = ''
+  tpNewOpen.value = false
   labelPickerOpen.value = false
+  modalError.value = ''
 }
 
 /** 更换关联目录（只改 path，ID 与其它属性不变） */
@@ -894,27 +1018,59 @@ watch(deleteWithDir, (value) => {
   localStorage.setItem('orbit.goals.deleteDir', value ? '1' : '0')
 })
 
-/* ---------- 标记管理 ---------- */
+/* ---------- 标签管理 ---------- */
 
 function openLabels(): void {
   newLabel.name = ''
-  newLabel.tone = 't2'
+  newLabel.desc = ''
+  newLabel.tone = 'blue'
+  editingLabelId.value = null
+  pendingLabelDelete.value = null
+  modalError.value = ''
   labelModal.value = true
 }
 
 async function submitNewLabel(): Promise<void> {
-  if (!newLabel.name.trim()) return
-  await addLabel(newLabel.name, newLabel.tone)
+  if (!newLabel.name.trim()) { modalError.value = '先填标签名'; return }
+  const ok = await addLabel(newLabel.name, newLabel.tone, newLabel.desc)
+  if (!ok) { modalError.value = goals.error || '创建失败'; return }
   newLabel.name = ''
+  newLabel.desc = ''
+  modalError.value = ''
 }
 
-/** 行内改名 / 改档位：改完立刻落盘，所有引用处同步 */
-async function saveLabelRow(label: GoalLabel): Promise<void> {
-  await updateLabel(label.id, label.name, label.tone)
+/** 行内编辑：把标签现有值抄进草稿 */
+function startEditLabel(label: GoalLabel): void {
+  pendingLabelDelete.value = null
+  editingLabelId.value = label.id
+  labelEditDraft.name = label.name
+  labelEditDraft.desc = label.desc || ''
+  labelEditDraft.tone = label.tone
 }
 
-async function removeLabelRow(label: GoalLabel): Promise<void> {
-  await deleteLabel(label.id)
+function cancelEditLabel(): void {
+  editingLabelId.value = null
+}
+
+/** 行内保存：改名 / 改色 / 改说明一次落盘，所有引用处同步 */
+async function saveLabelRow(id: string): Promise<void> {
+  if (!labelEditDraft.name.trim()) { modalError.value = '标签名不能为空'; return }
+  const ok = await updateLabel(id, labelEditDraft.name, labelEditDraft.tone, labelEditDraft.desc)
+  if (!ok) { modalError.value = goals.error || '保存失败'; return }
+  editingLabelId.value = null
+  modalError.value = ''
+}
+
+/** 两步确认删除：第一次点变成「确认删除」，再点才真删 */
+async function removeLabelRow(id: string): Promise<void> {
+  if (pendingLabelDelete.value !== id) {
+    editingLabelId.value = null
+    pendingLabelDelete.value = id
+    return
+  }
+  const ok = await deleteLabel(id)
+  pendingLabelDelete.value = null
+  if (!ok && goals.error) modalError.value = goals.error
 }
 
 /* ---------- 批量选择目录 ---------- */
@@ -1186,6 +1342,7 @@ function onKeydown(e: KeyboardEvent): void {
   if (calModal.value) { calModal.value = false; return }
   if (remindModal.value) { remindModal.value = false; return }
   if (renamingId.value) cancelRename()
+  else if (labelPickerOpen.value) { labelPickerOpen.value = false; tpNewOpen.value = false }
   else if (editing.value) cancelEdit()
   else if (ctxMenu.visible) hideContextMenu()
 }
@@ -1205,9 +1362,15 @@ useKeyCommand('app.new', () => {
 
 /** 点击菜单外任意位置时收起右键 / 更多菜单（参照 ui.html 的 pickMenu 关闭逻辑） */
 function onDocPointerdown(e: PointerEvent): void {
+  const el = e.target as Element
+  // 点标签选择器与触发按钮之外：收起浮层
+  if (labelPickerOpen.value && !el.closest?.('.lb-picker') && !el.closest?.('.lb-add')) {
+    labelPickerOpen.value = false
+    tpNewOpen.value = false
+  }
   if (!ctxMenu.visible) return
   // 点在菜单里面：交给菜单项自己的 click 处理，这里不抢
-  if ((e.target as Element).closest?.('.ctx-menu')) return
+  if (el.closest?.('.ctx-menu')) return
   hideContextMenu()
 }
 
@@ -1440,7 +1603,7 @@ onUnmounted(() => {
     <div v-else class="body" :class="goals.view === 'tree' ? 'tree-mode' : 'grid-mode'">
       <!-- 树 -->
       <aside v-if="goals.view === 'tree'" class="tree">
-        <div class="st-list">
+        <div class="st-list" ref="treeList">
           <div
             v-for="row in rows"
             :key="row.node.id"
@@ -1496,7 +1659,7 @@ onUnmounted(() => {
                 v-for="id in row.node.labels ?? []"
                 :key="id"
                 class="lb"
-                :class="labelOf(id).tone"
+                :class="tagClass(labelOf(id).tone)"
                 >{{ labelOf(id).name }}</span
               >
             </span>
@@ -1616,42 +1779,73 @@ onUnmounted(() => {
               <span v-else class="sd-path none">未关联目录</span>
             </div>
 
+            <!-- 标签：读态 / 编辑态都能直接增删；chip 上 hover 才出删除叉 -->
             <div class="sd-labels">
-              <template v-if="editing">
-                <span v-for="id in editForm.labels" :key="id" class="lb" :class="labelOf(id).tone">
-                  {{ labelOf(id).name }}
-                  <button class="lb-x" aria-label="移除标记" @click="toggleEditLabel(id)">✕</button>
-                </span>
+              <span
+                v-for="id in selected.labels ?? []"
+                :key="id"
+                class="lb"
+                :class="tagClass(labelOf(id).tone)"
+              >
+                {{ labelOf(id).name }}
                 <button
-                  class="lb-add"
-                  @pointerdown.stop
-                  @click.stop="labelPickerOpen = !labelPickerOpen"
-                >
-                  ＋ 标签
-                </button>
-                <!-- 标记选择：只列还没挂上的，避免重复点 -->
-                <div v-if="labelPickerOpen" class="lb-picker" @pointerdown.stop>
+                  class="lb-x"
+                  data-tip="移除标签"
+                  aria-label="移除标签"
+                  @click.stop="toggleGoalLabel(id)"
+                >✕</button>
+              </span>
+
+              <!-- ＋ 标签常驻，不必进编辑态 -->
+              <button
+                class="lb-add"
+                data-tip="添加或新建标签"
+                aria-label="添加标签"
+                @pointerdown.stop
+                @click.stop="toggleLabelPicker"
+              >＋ 标签</button>
+
+              <!-- 选择器：列全部标签（已挂的打勾）+ 底部新建自定义标签 -->
+              <div v-if="labelPickerOpen" class="lb-picker" @pointerdown.stop @click.stop>
+                <div class="tp-head"><b>添加标签</b><span>{{ goals.labels.length }} 个标签</span></div>
+                <div class="tp-list">
                   <button
-                    v-for="label in unusedEditLabels"
+                    v-for="label in goals.labels"
                     :key="label.id"
-                    class="pop-item"
-                    @click="toggleEditLabel(label.id)"
+                    class="tp-item"
+                    :class="{ on: (selected.labels ?? []).includes(label.id) }"
+                    @click="toggleGoalLabel(label.id)"
                   >
-                    {{ label.name }}
+                    <span class="lb" :class="tagClass(label.tone)">{{ label.name }}</span>
+                    <span class="ds">{{ label.desc || '' }}</span>
+                    <span class="tick">{{ (selected.labels ?? []).includes(label.id) ? '✓' : '' }}</span>
                   </button>
-                  <div v-if="!unusedEditLabels.length" class="pop-item none">没有可添加的标记</div>
+                  <div v-if="!goals.labels.length" class="pop-item none">还没有标签，先建一个</div>
                 </div>
-              </template>
-              <template v-else>
-                <span
-                  v-for="id in selected.labels ?? []"
-                  :key="id"
-                  class="lb"
-                  :class="labelOf(id).tone"
-                  >{{ labelOf(id).name }}</span
-                >
-                <span v-if="!(selected.labels ?? []).length" class="none-text">还没有标记</span>
-              </template>
+                <div class="tp-sep" />
+                <button class="tp-new" @click="tpNewOpen = !tpNewOpen">
+                  <span class="plus">＋</span>新建自定义标签
+                </button>
+                <div v-if="tpNewOpen" class="tp-inline">
+                  <input v-model="tpName" class="o-input" placeholder="标签名称，例如「重点」" maxlength="12" @keyup.enter="createInlineTag" />
+                  <div class="ti-colors">
+                    <button
+                      v-for="c in TAG_COLORS"
+                      :key="c.tone"
+                      class="ti-swatch"
+                      :class="{ on: tpTone === c.tone }"
+                      :style="{ background: c.hex }"
+                      :aria-label="`颜色 ${c.name}`"
+                      @click="tpTone = c.tone"
+                    />
+                  </div>
+                  <div class="ti-foot">
+                    <button class="o-btn" @click="tpNewOpen = false">取消</button>
+                    <button class="o-btn dark" @click="createInlineTag">创建并添加</button>
+                  </div>
+                  <div v-if="modalError" class="o-hint">{{ modalError }}</div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1743,6 +1937,43 @@ onUnmounted(() => {
             <div class="c"><span class="n">—</span><span class="l">道错题</span></div>
           </div>
 
+          <!-- 关联任务：任务详情里「所属目标」绑定到当前目标的任务；可勾选、可新建 -->
+          <div class="sd-sec">
+            <h3>
+              关联任务
+              <span class="more gt-count">
+                {{ goalTaskDone }}/{{ goalTasks.length }} 已完成
+              </span>
+            </h3>
+            <div v-if="goalTasks.length" class="recent gt-list">
+              <div v-for="item in goalTasks" :key="item.task.id" class="row gt-row">
+                <button
+                  class="gt-cb"
+                  :class="{ on: item.task.status === 'done', half: item.task.status !== 'done' && item.task.subtasks.some((s) => s.done) }"
+                  data-tip="勾选完成 / 取消完成"
+                  @click.stop="T.toggleTask(item.task.id)"
+                ></button>
+                <div class="title" :class="{ done: item.task.status === 'done' }" @click="openGoalTask(item.task.id)">
+                  {{ item.task.title }}
+                </div>
+                <div class="path gt-meta">
+                  {{ item.list.name }}{{ item.task.due ? ` · ${T.shortDate(item.task.due)}` : '' }}
+                </div>
+                <div class="go" @click="openGoalTask(item.task.id)">›</div>
+              </div>
+            </div>
+            <p v-else class="sd-note empty">还没有关联任务。在任务详情里把「所属目标」选成这个目标，或在下面直接添加。</p>
+            <div class="gt-add">
+              <input
+                v-model="goalTaskDraft"
+                type="text"
+                placeholder="为这个目标添加任务，回车创建…（支持 #标签 !高 @明天）"
+                @keydown.enter="addGoalTask"
+              />
+              <button class="cal-btn" type="button" @click="addGoalTask">添加</button>
+            </div>
+          </div>
+
           <!-- 最近笔记（S19）：只看当前目标关联目录；工作台那份是全工作区，互不影响 -->
           <div v-if="selected.path" class="sd-sec">
             <h3>最近笔记<span class="more" @click="toggleRecentExpanded">{{ recentExpanded ? '收起' : '查看全部' }} ›</span></h3>
@@ -1784,7 +2015,7 @@ onUnmounted(() => {
             <div class="sg-code">{{ goal.path || '未关联目录' }}</div>
           </div>
           <div class="sg-labels">
-            <span v-for="id in goal.labels ?? []" :key="id" class="lb" :class="labelOf(id).tone">
+            <span v-for="id in goal.labels ?? []" :key="id" class="lb" :class="tagClass(labelOf(id).tone)">
               {{ labelOf(id).name }}
             </span>
           </div>
@@ -1850,7 +2081,8 @@ onUnmounted(() => {
               v-for="label in goals.labels"
               :key="label.id"
               class="lb pick"
-              :class="[label.tone, { on: goalForm.labels.includes(label.id) }]"
+              :class="[tagClass(label.tone), { on: goalForm.labels.includes(label.id) }]"
+              :data-tip="label.desc || label.name"
               @click="
                 goalForm.labels.includes(label.id)
                   ? goalForm.labels.splice(goalForm.labels.indexOf(label.id), 1)
@@ -1905,32 +2137,89 @@ onUnmounted(() => {
 
     <!-- ---------- 标签管理 ---------- -->
     <AppModal v-if="labelModal" title="标签管理" wide @close="labelModal = false">
-      <div v-if="goals.labels.length" class="lb-list">
-        <div v-for="label in goals.labels" :key="label.id" class="lb-row">
-          <input v-model="label.name" class="o-input nm-input" @change="saveLabelRow(label)" />
-          <Select
-            v-model="label.tone"
-            :options="[{ value: 't1', label: '深' }, { value: 't2', label: '中' }, { value: 't3', label: '浅' }]"
-            @update:model-value="saveLabelRow(label)"
-          />
-          <span class="use">{{ useCount(label.id) }} 个目标</span>
-          <button class="o-btn" @click="removeLabelRow(label)">删除</button>
+      <!-- 新建：名称 + 说明 + 调色盘 + 实时预览 -->
+      <div class="lb-create">
+        <div class="lc-top">
+          <input v-model="newLabel.name" class="o-input lc-name" placeholder="标签名称，例如「重点」" maxlength="12" @keyup.enter="submitNewLabel" />
+          <input v-model="newLabel.desc" class="o-input lc-desc" placeholder="用途说明（可选），例如 期末必考的大题" />
+        </div>
+        <div class="lc-bottom">
+          <span class="lc-color-label">颜色</span>
+          <div class="lc-colors">
+            <button
+              v-for="c in TAG_COLORS"
+              :key="c.tone"
+              class="swatch"
+              :class="{ on: newLabel.tone === c.tone }"
+              :style="{ background: c.hex }"
+              :data-tip="c.name"
+              :aria-label="`颜色 ${c.name}`"
+              @click="newLabel.tone = c.tone"
+            />
+          </div>
+          <span class="lc-preview">
+            <span class="pt">预览</span>
+            <span class="lb" :class="tagClass(newLabel.tone)">{{ newLabel.name || '标签名' }}</span>
+          </span>
+          <button class="o-btn dark lc-add" @click="submitNewLabel">添加标签</button>
         </div>
       </div>
-      <div v-else class="st-empty">还没有标记。名称与档位都只用灰阶，不用彩色。</div>
 
-      <div class="lb-add-row">
-        <input v-model="newLabel.name" class="o-input" placeholder="新标记名称" @keyup.enter="submitNewLabel" />
-        <Select
-          v-model="newLabel.tone"
-          :options="[{ value: 't1', label: '深' }, { value: 't2', label: '中' }, { value: 't3', label: '浅' }]"
-        />
-        <button class="o-btn dark" @click="submitNewLabel">添加</button>
+      <div v-if="goals.labels.length" class="lb-list">
+        <div
+          v-for="label in goals.labels"
+          :key="label.id"
+          class="lb-row"
+          :class="{ editing: editingLabelId === label.id }"
+        >
+          <!-- 行内编辑态 -->
+          <template v-if="editingLabelId === label.id">
+            <div class="lb-edit">
+              <input v-model="labelEditDraft.name" class="o-input nm-input" placeholder="标签名" maxlength="12" />
+              <input v-model="labelEditDraft.desc" class="o-input ds-input" placeholder="用途说明" />
+              <div class="colors">
+                <button
+                  v-for="c in TAG_COLORS"
+                  :key="c.tone"
+                  class="swatch"
+                  :class="{ on: labelEditDraft.tone === c.tone }"
+                  :style="{ background: c.hex }"
+                  :aria-label="`颜色 ${c.name}`"
+                  @click="labelEditDraft.tone = c.tone"
+                />
+              </div>
+              <div class="acts">
+                <button class="o-btn" @click="cancelEditLabel">取消</button>
+                <button class="o-btn dark" @click="saveLabelRow(label.id)">保存</button>
+              </div>
+            </div>
+          </template>
+          <!-- 只读态 -->
+          <template v-else>
+            <span class="sw" :style="{ background: tagHex(label.tone) }" />
+            <div class="info">
+              <div class="nm">{{ label.name }}</div>
+              <div class="ds">{{ label.desc || '暂无说明' }}</div>
+            </div>
+            <span class="use">{{ useCount(label.id) }} 个目标在用</span>
+            <div class="acts">
+              <button class="o-btn" data-tip="编辑标签" @click="startEditLabel(label)">编辑</button>
+              <button
+                class="o-btn"
+                :class="{ danger: pendingLabelDelete === label.id }"
+                data-tip="删除标签"
+                @click="removeLabelRow(label.id)"
+              >{{ pendingLabelDelete === label.id ? '确认删除' : '删除' }}</button>
+            </div>
+          </template>
+        </div>
       </div>
-      <div class="o-hint">改名或删除一处生效，所有引用它的目标同步变化。</div>
+      <div v-else class="st-empty">还没有标签，用上方表单创建第一个。</div>
+      <div class="o-hint">标签全局共享：改名、换色或删除后所有目标同步变化；一个目标可挂多个标签。</div>
+      <div v-if="modalError" class="err">{{ modalError }}</div>
 
       <template #foot>
-        <button class="o-btn" @click="labelModal = false">关闭</button>
+        <button class="o-btn dark" @click="labelModal = false">完成</button>
       </template>
     </AppModal>
 
@@ -2455,7 +2744,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 40px;
+  height: calc(var(--ui-list-row) - 2px);
   padding-right: 10px;
   border-radius: 6px;
   cursor: pointer;
@@ -2558,11 +2847,34 @@ onUnmounted(() => {
   color: var(--ink);
 }
 
+/* 行尾标签：默认跟在名称后；名称被挤压时整组换到下一行（.labels-below） */
 .st-meta {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+/* 标签过多、名称放不下：名称独占第一行，标签整组挪到第二行，绝不遮住标题 */
+.st-row.labels-below {
+  height: auto;
+  min-height: 40px;
+  flex-wrap: wrap;
+  align-content: center;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  row-gap: 3px;
+}
+.st-row.labels-below .tw { order: 1; }
+.st-row.labels-below .nm { order: 2; flex: 1 1 auto; }
+.st-row.labels-below .row-more { order: 3; margin-left: auto; }
+.st-row.labels-below .st-meta {
+  order: 4;
+  flex-basis: 100%;
+  margin-left: 18px;
+  justify-content: flex-start;
 }
 
 .tree-foot {
@@ -2590,47 +2902,85 @@ onUnmounted(() => {
   background: var(--ink-3);
 }
 
-/* ---------- 标记 chip ---------- */
+/* ---------- 标记 chip：柔和彩色（浅底 + 同色深字 + 淡描边） ---------- */
 .lb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10px;
   line-height: 1;
-  padding: 3px 6px;
+  padding: 3px 7px;
   border-radius: 5px;
   white-space: nowrap;
-  background: var(--line-soft);
-  color: var(--ink-2);
+  border: 1px solid transparent;
+  background: var(--tag-bg, var(--line-soft));
+  color: var(--tag-fg, var(--ink-2));
 }
 
-.lb.t1 {
-  background: var(--ink);
-  color: #fff;
+.lb.tone-red {
+  --tag-bg: #fbe9e7;
+  --tag-fg: #b3261e;
+  --tag-bd: #f3cfcb;
+}
+.lb.tone-orange {
+  --tag-bg: #fff0e2;
+  --tag-fg: #9a4c00;
+  --tag-bd: #f7dcc0;
+}
+.lb.tone-amber {
+  --tag-bg: #fdf2dc;
+  --tag-fg: #8a5a00;
+  --tag-bd: #f0dfb4;
+}
+.lb.tone-green {
+  --tag-bg: #e8f5ec;
+  --tag-fg: #1b6e3c;
+  --tag-bd: #cfe8d7;
+}
+.lb.tone-teal {
+  --tag-bg: #e4f4f1;
+  --tag-fg: #0e6b62;
+  --tag-bd: #c4e5e0;
+}
+.lb.tone-blue {
+  --tag-bg: #e8f0fd;
+  --tag-fg: #1e4fa3;
+  --tag-bd: #ccddf5;
+}
+.lb.tone-violet {
+  --tag-bg: #f1e9fb;
+  --tag-fg: #6b34a8;
+  --tag-bd: #dfcff1;
+}
+.lb.tone-pink {
+  --tag-bg: #fcebf1;
+  --tag-fg: #a82860;
+  --tag-bd: #f4cfdf;
+}
+.lb.tone-gray {
+  --tag-bg: #eef1f5;
+  --tag-fg: #4e5a6b;
+  --tag-bd: #dde3ea;
+}
+.lb[class*='tone-'] {
+  border-color: var(--tag-bd, transparent);
 }
 
-.lb.t2 {
-  background: #dde1e6;
-  color: var(--ink);
-}
-
-.lb.t3 {
-  background: var(--paper);
-  color: var(--ink-3);
-  border: 1px solid var(--line);
-}
-
+/* 选择态用描边圈，保住颜色 */
 .lb.pick {
   cursor: pointer;
-  border: 1px dashed var(--line);
-  background: var(--paper);
-  color: var(--ink-3);
   padding: 5px 9px;
   font-size: 11px;
+  opacity: 0.6;
+  transition: all 0.14s;
 }
-
+.lb.pick:hover {
+  opacity: 1;
+}
 .lb.pick.on {
-  background: var(--ink);
-  border-color: var(--ink);
-  border-style: solid;
-  color: #fff;
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--ink);
+  font-weight: 600;
 }
 
 /* ---------- 详情 ---------- */
@@ -2773,59 +3123,201 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-/* chip 上的删除叉：平时很轻，hover 才明显 */
+/* chip 上的删除叉：默认隐藏，hover 整个 chip 才淡入展开 */
 .lb-x {
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
   border: none;
   background: transparent;
   color: inherit;
   cursor: pointer;
   font-size: 10px;
   line-height: 1;
-  padding: 0 0 0 4px;
-  opacity: 0.55;
+  padding: 0;
+  transition: opacity 0.14s, width 0.14s, margin-left 0.14s;
 }
-
+.lb:hover .lb-x,
+.lb-x:focus-visible {
+  width: 10px;
+  opacity: 0.75;
+  margin-left: 1px;
+}
 .lb-x:hover {
-  opacity: 1;
+  opacity: 1 !important;
   color: var(--danger);
 }
 
+/* ＋ 标签常驻，不必进编辑态 */
 .lb-add {
-  height: 20px;
-  padding: 0 8px;
-  border: 1px dashed var(--line);
-  border-radius: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px dashed var(--ink-4);
+  border-radius: 6px;
   background: var(--paper);
   color: var(--ink-3);
   font-family: var(--font-sans);
   font-size: 11px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   transition: all 0.14s;
 }
-
 .lb-add:hover {
-  border-color: var(--ink-3);
+  border-color: var(--ink);
+  border-style: solid;
   color: var(--ink);
+  background: var(--hover);
+}
+.lb-add:active {
+  transform: translateY(1px);
 }
 
+/* 标签选择器：全部标签 + 底部新建自定义标签 */
 .lb-picker {
   position: absolute;
   left: 0;
-  top: 26px;
+  top: 28px;
   z-index: 40;
-  min-width: 140px;
-  padding: 5px;
+  width: 268px;
+  padding: 8px;
   background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 12px 28px rgba(10, 15, 22, 0.14);
+  border-radius: 10px;
+  box-shadow: 0 14px 44px rgba(10, 15, 22, 0.16), 0 2px 8px rgba(10, 15, 22, 0.06);
 }
-
+.lb-picker .tp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 2px 6px 8px;
+}
+.lb-picker .tp-head b {
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.lb-picker .tp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 230px;
+  overflow: auto;
+}
+.lb-picker .tp-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s;
+}
+.lb-picker .tp-item:hover {
+  background: var(--hover);
+}
+.lb-picker .tp-item .ds {
+  font-size: 10.5px;
+  color: var(--ink-4);
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+.lb-picker .tp-item .tick {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+.lb-picker .tp-item.on .tick {
+  margin-left: 0;
+}
+.lb-picker .tp-sep {
+  height: 1px;
+  background: var(--line-soft);
+  margin: 6px 4px;
+}
+.lb-picker .tp-new {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px dashed var(--ink-4);
+  border-radius: 7px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.lb-picker .tp-new:hover {
+  border-color: var(--ink);
+  border-style: solid;
+  background: var(--hover);
+  color: var(--ink);
+}
+.lb-picker .tp-new .plus {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+}
+.tp-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 8px 4px 2px;
+}
+.tp-inline .ti-colors {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ti-swatch {
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  border: 2px solid var(--paper);
+  box-shadow: 0 0 0 1px var(--line);
+  transition: transform 0.12s, box-shadow 0.12s;
+}
+.ti-swatch:hover {
+  transform: scale(1.12);
+}
+.ti-swatch.on {
+  box-shadow: 0 0 0 2px var(--ink);
+  transform: scale(1.08);
+}
+.tp-inline .ti-foot {
+  display: flex;
+  gap: 6px;
+}
+.tp-inline .ti-foot .o-btn {
+  flex: 1;
+}
 .lb-picker .pop-item.none {
   color: var(--ink-4);
   cursor: default;
 }
-
 .lb-picker .pop-item.none:hover {
   background: transparent;
   color: var(--ink-4);
@@ -3581,6 +4073,74 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
+/* 标签管理：新建表单（名称 + 说明 + 调色盘 + 预览） */
+.lb-create {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 13px 14px;
+  margin-bottom: 14px;
+  background: var(--hover);
+}
+.lb-create .lc-top {
+  display: flex;
+  gap: 8px;
+}
+.lb-create .lc-name {
+  width: 150px;
+  flex-shrink: 0;
+}
+.lb-create .lc-desc {
+  flex: 1;
+  min-width: 0;
+}
+.lb-create .lc-bottom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 11px;
+}
+.lc-color-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.lc-colors {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.lc-preview {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.lc-preview .pt {
+  font-size: 10.5px;
+  color: var(--ink-4);
+}
+.lc-add {
+  flex-shrink: 0;
+}
+.swatch {
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  border: 2px solid var(--paper);
+  box-shadow: 0 0 0 1px var(--line);
+  transition: transform 0.12s, box-shadow 0.12s;
+}
+.swatch:hover {
+  transform: scale(1.12);
+}
+.swatch.on {
+  box-shadow: 0 0 0 2px var(--ink);
+  transform: scale(1.08);
+}
+
 .lb-list {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -3590,27 +4150,33 @@ onUnmounted(() => {
 .lb-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 11px;
+  gap: 12px;
+  padding: 10px 13px;
   border-bottom: 1px solid var(--line-soft);
 }
-
 .lb-row:last-child {
   border-bottom: none;
 }
-
-.nm-input {
-  flex: 1;
-  min-width: 0;
-  height: 30px;
-}
-
-.tone-input {
-  width: 74px;
+.lb-row .sw {
+  width: 11px;
+  height: 11px;
   flex-shrink: 0;
-  height: 30px;
+  border-radius: 3px;
+  border: 1px solid rgba(10, 15, 22, 0.08);
 }
-
+.lb-row .info {
+  min-width: 0;
+}
+.lb-row .info .nm {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.lb-row .info .ds {
+  font-size: 11px;
+  color: var(--ink-3);
+  margin-top: 2px;
+}
 .lb-row .use {
   margin-left: auto;
   font-family: var(--font-mono);
@@ -3618,12 +4184,47 @@ onUnmounted(() => {
   color: var(--ink-4);
   white-space: nowrap;
 }
+.lb-row .acts {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.lb-row .acts .o-btn.danger {
+  background: var(--ink);
+  color: #fff;
+}
 
-.lb-add-row {
+.nm-input {
+  width: 130px;
+  flex-shrink: 0;
+  height: 30px;
+}
+.ds-input {
+  flex: 1;
+  min-width: 120px;
+  height: 30px;
+}
+
+/* 行内编辑态 */
+.lb-row.editing {
+  background: var(--hover);
+}
+.lb-edit {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 12px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.lb-edit .colors {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.lb-edit .acts {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
 }
 
 .batch-bar {

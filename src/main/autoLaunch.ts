@@ -4,8 +4,8 @@ import type { AutoLaunchState } from '../shared/types'
 /** 返回不能设置自启的原因；null 表示可以正常写入系统启动项 */
 function unsupportedReason(): string | null {
   // 开发模式下 process.execPath 指向 electron.exe，写进去只会让系统启动一个空的 Electron，
-  // 所以只保留配置值，等打包安装后再真正应用。
-  if (!app.isPackaged) return '开发模式下不修改系统启动项，打包安装后生效'
+  // 所以只保留配置值，等打包安装后再真正应用。设置页不展示开发模式的特殊说明。
+  if (!app.isPackaged) return 'dev'
   // Linux 没有统一的登录项机制，Electron 的这组 API 在 Linux 上不生效。
   if (process.platform !== 'win32' && process.platform !== 'darwin') {
     return '当前系统暂不支持开机自启'
@@ -16,7 +16,13 @@ function unsupportedReason(): string | null {
 /** 读取系统登录项的真实状态 */
 export function readAutoLaunchState(): AutoLaunchState {
   const reason = unsupportedReason()
-  if (reason) return { supported: false, enabled: false, tip: reason }
+  if (reason) {
+    return {
+      supported: false,
+      enabled: false,
+      tip: reason === 'dev' ? '' : reason
+    }
+  }
 
   try {
     const enabled = app.getLoginItemSettings().openAtLogin

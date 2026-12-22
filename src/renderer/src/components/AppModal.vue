@@ -7,9 +7,9 @@ import { onMounted, onUnmounted } from 'vue'
  * 目标、标记、倒数日这些模块的弹窗结构完全一样，
  * 抽一个壳出来，样式只维护一份；内容与底部按钮通过插槽交给调用方。
  *
- * 遮罩用 Teleport 挂到 .app 上，而不是留在视图里：
- * 视图所在的 .main 是可滚动容器，遮罩留在里面会被裁切、
- * 并且 fixed 定位会盖住窗口外那圈透明阴影区，看起来比软件本体还大。
+ * 遮罩用 Teleport 挂到 body 上，position: fixed 铺满整个窗口：
+ * 留在视图里会被 .main 的滚动容器裁切；挂在 .app 里则会被卡片的圆角裁切，
+ * 窗口自身的圆角与卡片不一致时四角会漏出底色。
  */
 // closable 默认为 true：只有底部已有「关闭」入口的弹窗才显式关掉右上角的 ✕
 withDefaults(
@@ -41,7 +41,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <Teleport to=".app">
+  <Teleport to="body">
     <div class="modal" @click.self="close">
       <div class="box" :class="{ wide }">
         <div class="head">
@@ -71,9 +71,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown))
 </template>
 
 <style scoped>
-/* 挂在应用卡片内部：遮罩只覆盖卡片、跟随圆角裁切，不盖住窗口外的阴影区 */
+/* 遮罩铺满整个窗口，不跟随应用卡片圆角裁切 */
 .modal {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 300;
   display: flex;

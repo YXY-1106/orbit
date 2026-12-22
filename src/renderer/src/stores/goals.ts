@@ -693,7 +693,7 @@ export async function removeNode(id: string, withDir = false): Promise<boolean> 
 
 /** 取标记定义；找不到时给一个中性兜底，界面不至于显示空 chip */
 export function labelOf(id: string): GoalLabel {
-  return goals.labels.find((l) => l.id === id) ?? { id, name: id, tone: 't2' }
+  return goals.labels.find((l) => l.id === id) ?? { id, name: id, tone: 'blue' }
 }
 
 /** 某个标记被多少个目标引用 */
@@ -702,22 +702,31 @@ export function labelUseCount(id: string): number {
 }
 
 /** 新增标记：名称重复时直接返回已有的 id */
-export async function addLabel(name: string, tone: LabelTone): Promise<boolean> {
+export async function addLabel(name: string, tone: LabelTone, desc = ''): Promise<boolean> {
   const trimmed = name.trim()
   if (!trimmed) return false
   const existed = goals.labels.find((l) => l.name === trimmed)
   if (existed) return true
-  goals.labels.push({ id: newId('l'), name: trimmed, tone })
+  const label: GoalLabel = { id: newId('l'), name: trimmed, tone }
+  if (desc.trim()) label.desc = desc.trim()
+  goals.labels.push(label)
   return persistLabels()
 }
 
-/** 改标记：改名与改档位一处生效，所有引用它的目标同步变化（需求 S06） */
-export async function updateLabel(id: string, name: string, tone: LabelTone): Promise<boolean> {
+/** 改标记：改名、改色调、改说明一处生效，所有引用它的目标同步变化（需求 S06） */
+export async function updateLabel(
+  id: string,
+  name: string,
+  tone: LabelTone,
+  desc = ''
+): Promise<boolean> {
   const label = goals.labels.find((l) => l.id === id)
   const trimmed = name.trim()
   if (!label || !trimmed) return false
   label.name = trimmed
   label.tone = tone
+  if (desc.trim()) label.desc = desc.trim()
+  else delete label.desc
   return persistLabels()
 }
 

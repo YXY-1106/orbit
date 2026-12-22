@@ -78,6 +78,8 @@ export interface AppSettings {
   theme: 'light' | 'dark'
   /** 是否记住窗口位置和大小 */
   rememberWindowPos: boolean
+  /** 上次关闭时的窗口位置与大小（rememberWindowPos 开启时生效） */
+  windowBounds: { x: number; y: number; width: number; height: number } | null
   /** 侧栏默认展开（false = 每次启动都收起） */
   sidebarDefaultExpanded: boolean
   /** 小窗默认透明度（0-100） */
@@ -90,6 +92,8 @@ export interface AppSettings {
   zoomLevel: number
   /** 自定义快捷键（应用级，跟这台电脑走） */
   keybindings: Keybindings
+  /** 清单每日提醒：到点发一条系统通知，汇总今日待办与逾期 */
+  taskReminder: { enabled: boolean; time: string }
 }
 
 /** 开机自启的系统真实状态；设置页据此显示支持情况与当前是否已加入启动项 */
@@ -185,6 +189,9 @@ export type WorkspaceDefaultMode = 'edit' | 'read'
  */
 export type WorkspaceAttachmentOpenMode = 'ask' | 'internal' | 'external'
 
+/** 粘贴图片存放位置：工作区根 assets / 笔记同目录 assets */
+export type WorkspaceImageDir = 'assets' | 'same'
+
 /**
  * 工作区级设置（存放在 .orbit/config.json）。
  * 的外观与排版、编辑器面板都读写这份配置，跟着工作区文件夹走。
@@ -217,6 +224,10 @@ export interface WorkspaceConfig {
   codeWrap: boolean
   /** 点击非 Markdown 附件时的打开方式；Markdown 笔记始终在应用内打开 */
   attachmentOpenMode: WorkspaceAttachmentOpenMode
+  /** 粘贴图片的保存位置：工作区根 assets 或笔记同目录 assets */
+  imageDir: WorkspaceImageDir
+  /** 回收目录（.orbit/trash）保留天数，到期自动清理 */
+  recycleKeepDays: number
 }
 
 /** 代码块默认语言档位：highlight.js common 包里确实支持的常见语言 */
@@ -321,13 +332,27 @@ export interface GoalsFile {
   nodes: GoalNode[]
 }
 
-/** 标记灰阶档位：界面禁用彩色，只留三档明度（约束 §2.1） */
-export type LabelTone = 't1' | 't2' | 't3'
+/**
+ * 标记色调：9 档柔和彩色（浅底 + 同色深字），黑白灰界面里唯一的彩色点缀。
+ * 与 renderer 的 TAG_COLORS 一一对应；主进程规范化时未知值回落到 blue。
+ */
+export type LabelTone =
+  | 'red'
+  | 'orange'
+  | 'amber'
+  | 'green'
+  | 'teal'
+  | 'blue'
+  | 'violet'
+  | 'pink'
+  | 'gray'
 
 export interface GoalLabel {
   id: string
   name: string
   tone: LabelTone
+  /** 用途说明，可选；界面在标签管理与 tooltip 里展示 */
+  desc?: string
 }
 
 export interface LabelsFile {
@@ -445,6 +470,8 @@ export interface SearchHit {
 
 export type TaskStatus = 'todo' | 'doing' | 'done'
 export type TaskPriority = 'high' | 'medium' | 'low'
+/** 周期任务：完成后自动生成下一次 */
+export type RepeatRule = 'daily' | 'weekdays' | 'weekly' | 'monthly'
 
 export interface Subtask {
   id: string
@@ -472,6 +499,12 @@ export interface Task {
   note: string
   createdAt: string
   doneAt: string | null
+  /** 重复规则；null / 缺省表示不重复 */
+  repeat?: RepeatRule | null
+  /** 已归档：只在「已完成」视图开启「显示已归档」时出现 */
+  archived?: boolean
+  /** 前置任务 id：未完成前不允许勾选完成 */
+  blockedBy?: string | null
 }
 
 export interface TaskList {
@@ -489,6 +522,38 @@ export interface TasksFile {
   /** 分组显示顺序名册，允许空分组存在 */
   groups: string[]
   lists: TaskList[]
+}
+
+/**
+ * tasks:load 的返回：除了文件内容，还告诉界面文件是否损坏、有没有做备份、
+ * 规范化时丢了多少条坏数据 —— 让"读不到"和"真的没有任务"能被区分开。
+ */
+export interface TasksLoadResult {
+  file: TasksFile
+  /** 文件存在但读不出来 / 解析失败：原文件已备份，界面进入只读保护 */
+  corrupted: boolean
+  /** 损坏文件的备份路径（相对工作区或绝对路径），没有备份时为 null */
+  backupPath: string | null
+  /** 规范化时被丢弃的条目数（非法结构 / 重复 id 等） */
+  dropped: number
+  error: string
+}
+
+/** 清单回收站条目：删除的清单或任务先落这里，可随时恢复 */
+export type TaskTrashKind = 'list' | 'task'
+
+export interface TaskTrashEntry {
+  id: string
+  kind: TaskTrashKind
+  /** 删除时间戳（ms） */
+  deletedAt: number
+  /** 展示用标题：清单名 / 任务标题 */
+  label: string
+  /** 任务所属清单名（展示用） */
+  listName: string
+  payload:
+    | { list: TaskList }
+    | { task: Task; listId: string; index: number }
 }
 
 /* ------------------------------------------------------------------
@@ -523,6 +588,8 @@ export interface PomodoroRecord {
   minutes: number
   /** 完成时的任务名（快照，任务后来改名/删除也不影响历史） */
   task: string
+  /** 绑定的任务 id（自定义任务名或旧记录没有该字段） */
+  taskId?: string
 }
 
 export interface PomodoroState {

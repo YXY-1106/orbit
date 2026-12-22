@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { EditorSelection, EditorState, Compartment, Prec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
+import { indentLess, indentMore } from '@codemirror/commands'
 import { basicSetup } from 'codemirror'
 import {
   SearchQuery,
@@ -14,6 +15,7 @@ import {
   search,
   setSearchQuery
 } from '@codemirror/search'
+import { indentUnit } from '@codemirror/language'
 import { markdown } from '@codemirror/lang-markdown'
 import { livePreview } from '../editor/livePreview'
 import { hydrateMermaid, renderMarkdown } from '../editor/markdownPipeline'
@@ -81,6 +83,8 @@ const fontCompartment = new Compartment()
 const tabSizeCompartment = new Compartment()
 const wrapCompartment = new Compartment()
 const gutterCompartment = new Compartment()
+/** Tab 缩进单位：跟「制表符宽度」走，普通正文按 Tab 插入对应数量的空格 */
+const indentCompartment = new Compartment()
 
 /** basicSetup 自带行号，这里只控制显示与否；!important 用来压过旧主题残留的隐藏规则 */
 function gutterTheme(show: boolean) {
@@ -115,6 +119,7 @@ function editorPrefsEffects() {
   const cfg = workspace.config
   return [
     tabSizeCompartment.reconfigure(EditorState.tabSize.of(cfg.tabWidth)),
+    indentCompartment.reconfigure(indentUnit.of(' '.repeat(cfg.tabWidth))),
     wrapCompartment.reconfigure(wrapExtension(cfg.autoWrap)),
     gutterCompartment.reconfigure(gutterTheme(cfg.showLineNumbers))
   ]
@@ -1078,6 +1083,7 @@ function createState(relPath: string): EditorState {
       gutterCompartment.of(gutterTheme(workspace.config.showLineNumbers)),
       wrapCompartment.of(wrapExtension(workspace.config.autoWrap)),
       tabSizeCompartment.of(EditorState.tabSize.of(workspace.config.tabWidth)),
+      indentCompartment.of(indentUnit.of(' '.repeat(workspace.config.tabWidth))),
       // 搜索状态与高亮：面板换成隐藏空壳，真正的界面是 .findbar
       search({
         createPanel: () => {
@@ -1093,6 +1099,8 @@ function createState(relPath: string): EditorState {
           { key: 'ArrowUp', run: () => moveFloat(-1) },
           { key: 'Enter', run: () => chooseFloat() },
           { key: 'Tab', run: () => chooseFloat() },
+          { key: 'Tab', run: insertTabIndent },
+          { key: 'Shift-Tab', run: (v) => { indentLess(v); return true } },
           // 列编辑：Cmd+Option+↑/↓（Win 是 Ctrl+Alt+↑/↓）逐行加光标
           { key: 'Mod-Alt-ArrowUp', run: () => addCursorVertically(-1) },
           { key: 'Mod-Alt-ArrowDown', run: () => addCursorVertically(1) },
@@ -1147,6 +1155,20 @@ function createState(relPath: string): EditorState {
    scope 是 editor：只有焦点在正文里才响应，所以 Ctrl+B 在正文是加粗、
    在别处是收起侧栏，两者可以共用同一个键。
    ------------------------------------------------------------------ */
+/** 按「制表符宽度」缩进：单光标插入空格，多行选区整体缩进 */
+function insertTabIndent(target: EditorView): boolean {
+  const state = target.state
+  const range = state.selection.main
+  if (state.selection.ranges.length > 1 || state.sliceDoc(range.from, range.to).includes('\n')) {
+    return indentMore(target)
+  }
+  target.dispatch(state.replaceSelection(' '.repeat(workspace.config.tabWidth)), {
+    scrollIntoView: true,
+    userEvent: 'input'
+  })
+  return true
+}
+
 function applyWrap(before: string, after: string): boolean {
   if (!view) return false
   wrapSelection(view, before, after)
@@ -1948,7 +1970,7 @@ defineExpose({ focusLine, buildExportHtml, openFind })
 }
 
 .md-preview :deep(code) {
-  font-family: var(--font-mono);
+  font-family: var(--md-mono);
   font-size: var(--md-code-size);
   background: var(--line-soft);
   padding: 1px 5px;

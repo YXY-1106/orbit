@@ -57,6 +57,7 @@ global.localStorage = {
 }
 
 let tasksFile = { version: 1, groups: [], lists: [] }
+let trashFile = []
 let pomodoroFile = {
   version: 1,
   settings: { focus: 25, short: 5, long: 15, longEvery: 4, goal: 8, autoBreak: true, autoFocus: false, sound: false, notify: false },
@@ -68,10 +69,28 @@ const listeners = {}
 global.window = {
   orbit: {
     tasks: {
-      load: async () => JSON.parse(JSON.stringify(tasksFile)),
+      load: async () => ({
+        file: JSON.parse(JSON.stringify(tasksFile)),
+        corrupted: false,
+        backupPath: null,
+        dropped: 0,
+        error: ''
+      }),
       save: async (f) => { tasksFile = JSON.parse(JSON.stringify(f)); return tasksFile },
       notify: async () => {},
-      onChanged: () => () => {}
+      onChanged: () => () => {},
+      trash: {
+        list: async () => JSON.parse(JSON.stringify(trashFile)),
+        add: async (entry) => {
+          trashFile = [JSON.parse(JSON.stringify(entry)), ...trashFile.filter((e) => e.id !== entry.id)].slice(0, 200)
+          return JSON.parse(JSON.stringify(trashFile))
+        },
+        remove: async (id) => {
+          trashFile = trashFile.filter((e) => e.id !== id)
+          return JSON.parse(JSON.stringify(trashFile))
+        },
+        clear: async () => { trashFile = [] }
+      }
     },
     pomodoro: {
       load: async () => JSON.parse(JSON.stringify(pomodoroFile)),
@@ -286,6 +305,144 @@ async function main() {
   ok(pm.records.length === 0 && pm.state.completed === 0, '清空记录同时归零计数')
 
   /* ===== 性能：1000 条任务下的查询开销 ===== */
+  /* ===== 2026-12-18 修复回归 ===== */
+  section('清单：快速添加防误伤与自然语言日期')
+  const p1 = T.parseQuickInput('复习!高数')
+  ok(p1.title === '复习!高数' && p1.priority === null, '!高 不再误伤「复习!高数」')
+  const p2 = T.parseQuickInput('C#入门')
+  ok(p2.title === 'C#入门' && p2.tags.length === 0, '# 不再误伤「C#入门」')
+  const p3 = T.parseQuickInput('@02-30 做题')
+  ok(p3.title === '@02-30 做题' && p3.due === null, '非法日期不消费，留在标题里')
+  const p4 = T.parseQuickInput('做题 @01-05')
+  const curYear = Number(T.todayISO().slice(0, 4))
+  const expectYear = T.todayISO() > `${curYear}-01-05` ? curYear + 1 : curYear
+  ok(p4.due === `${expectYear}-01-05`, '短日期早于今天时自动算下一年')
+  const p5 = T.parseQuickInput('背单词 @明天 #英语')
+  ok(p5.title === '背单词' && p5.due === T.shiftISO(1) && p5.tags[0] === '英语', '@明天 关键词解析')
+  const p6 = T.parseQuickInput('阅读 30 分钟')
+  ok(p6.estimate === 30 && p6.title === '阅读', '预估时长仍可解析')
+
+  section('清单：日期语义与视图')
+  tasks.lists = [
+    { id: 'lv', name: '视图', group: '', tasks: [
+      { id: 'va', title: '今天计划', status: 'todo', priority: null, tags: ['a', 'b'], due: null, start: null, scheduled: T.todayISO(), estimate: null, subtasks: [], goal: null, note: '', createdAt: T.todayISO(), doneAt: null },
+      { id: 'vb', title: '七天内', status: 'todo', priority: null, tags: ['b'], due: T.shiftISO(6), start: null, scheduled: null, estimate: null, subtasks: [], goal: null, note: '', createdAt: T.todayISO(), doneAt: null },
+      { id: 'vc', title: '第八天', status: 'todo', priority: null, tags: [], due: T.shiftISO(7), start: null, scheduled: null, estimate: null, subtasks: [], goal: null, note: '', createdAt: T.todayISO(), doneAt: null },
+      { id: 'vd', title: '逾期任务', status: 'todo', priority: null, tags: [], due: T.shiftISO(-1), start: null, scheduled: null, estimate: null, subtasks: [], goal: null, note: '', createdAt: T.todayISO(), doneAt: null },
+      { id: 've', title: '已完成A', status: 'done', priority: null, tags: [], due: T.shiftISO(1), start: null, scheduled: null, estimate: null, subtasks: [], goal: null, note: '', createdAt: T.todayISO(), doneAt: T.shiftISO(-2) },
+      { id: 'vf', title: '已完成B', status: 'done', priority: null, tags: [], due: T.shiftISO(2), start: null, scheduled: null, estimate: null, subtasks: [], goal: null, note: '', createdAt: T.todayISO(), doneAt: T.shiftISO(-1) }
+    ] }
+  ]
+  T.setSort('due')
+  T.setView('today')
+  ok(T.visibleItems().some((i) => i.task.id === 'va'), '今天视图包含计划今天')
+  ok(T.visibleItems().some((i) => i.task.id === 'vd'), '今天视图包含逾期')
+  T.setView('week')
+  ok(T.visibleItems().some((i) => i.task.id === 'vb') && !T.visibleItems().some((i) => i.task.id === 'vc'), '近 7 天含第 7 天、不含第 8 天')
+  T.setView('overdue')
+  ok(T.visibleItems().length === 1 && T.visibleItems()[0].task.id === 'vd', '独立逾期视图')
+  T.setView('done')
+  ok(T.visibleItems()[0].task.id === 'vf', '已完成视图按完成时间倒序')
+  T.setView('all')
+  T.setGroupBy('tag')
+  const tagGroups = T.groupedItems(T.visibleItems())
+  ok(tagGroups.filter((g) => g.items.some((i) => i.task.id === 'va')).length === 2, '多标签任务在每个标签分组都出现')
+
+  section('清单：空标题保护 / 损坏保护 / 回收站')
+  const ws3 = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-ws3-'))
+  const w3 = await meta.writeTasks(ws3, { version: 1, groups: [], lists: [{ id: 'l', name: 'L', group: '', tasks: [{ id: 'x', title: '', status: 'todo', priority: null, tags: [], due: null, start: null, scheduled: null, estimate: null, subtasks: [], goal: null, note: '', createdAt: T.todayISO(), doneAt: null }] }] })
+  ok(w3.lists[0].tasks.length === 1 && w3.lists[0].tasks[0].title === '未命名任务', '空标题落盘回退占位名，不丢任务')
+  fs.mkdirSync(path.join(ws3, 'meta'), { recursive: true })
+  fs.writeFileSync(path.join(ws3, 'meta', 'tasks.json'), '{"version":1,"lists":[', 'utf8')
+  const bad = await meta.readTasksSafe(ws3)
+  ok(bad.corrupted === true && !!bad.backupPath && fs.existsSync(bad.backupPath), '损坏文件识别并备份')
+  ok(fs.readFileSync(path.join(ws3, 'meta', 'tasks.json'), 'utf8') === '{"version":1,"lists":[', '损坏原文件未被覆盖')
+  const missing = await meta.readTasksSafe(fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-ws4-')))
+  ok(missing.corrupted === false && missing.file.lists.length === 0, '文件不存在不算损坏')
+
+  // 回收站：删除任务 → 进回收站 → 从回收站恢复
+  tasks.lists = [{ id: 'lr', name: '回收测试', group: '', tasks: [] }]
+  T.setView('list:lr')
+  trashFile = []
+  const rt = await T.addTask('待删除任务')
+  const rm = await T.removeTask(rt.id)
+  ok(!!rm && tasks.lists[0].tasks.length === 0, '删除任务移出清单')
+  await T.loadTrash(true)
+  ok(tasks.trash.length === 1 && tasks.trash[0].kind === 'task' && tasks.trash[0].label === '待删除任务', '删除的任务进入回收站')
+  const restored = await T.restoreFromTrash(tasks.trash[0])
+  ok(restored && tasks.lists[0].tasks.some((t) => t.id === rt.id), '从回收站恢复任务')
+  await T.loadTrash(true)
+  ok(tasks.trash.length === 0, '恢复后回收站条目移除')
+
+  section('清单：周期任务')
+  ok(T.nextRepeatDate('2026-01-31', 'monthly') === '2026-02-28', '每月重复：1-31 → 2-28')
+  ok(T.nextRepeatDate('2026-12-18', 'daily') === '2026-12-19', '每天重复')
+  ok(T.nextRepeatDate('2026-12-18', 'weekdays') === '2026-12-21', '工作日重复跳过周末')
+  ok(T.nextRepeatDate('2026-12-18', 'weekly') === '2026-12-25', '每周重复')
+  tasks.lists = [{ id: 'lrep', name: '周期', group: '', tasks: [] }]
+  T.setView('list:lrep')
+  const repRoot = await T.addTask('每天背单词 #英语 @' + T.todayISO())
+  await T.addSubtask(repRoot.id, 'List 1')
+  await T.toggleSubtask(repRoot.id, repRoot.subtasks[0].id)
+  await T.updateTask(repRoot.id, { repeat: 'daily' }, true)
+  await T.toggleTask(repRoot.id)
+  const repList = tasks.lists[0]
+  ok(repList.tasks.length === 2, '完成周期任务后自动生成下一次')
+  ok(repList.tasks[0].status === 'done', '原任务保持已完成')
+  const repNext = repList.tasks[1]
+  ok(repNext.status === 'todo' && repNext.due === T.shiftISO(1), '下一次回到未开始且日期顺延')
+  ok(repNext.repeat === 'daily' && repNext.tags.includes('英语'), '下一次保留重复规则与标签')
+  ok(repNext.subtasks.length === 1 && repNext.subtasks[0].done === false, '下一次的子任务重置为未完成')
+
+  section('清单：批量操作 / 归档 / 模板 / 前置依赖')
+  tasks.lists = [
+    { id: 'lb1', name: '批量A', group: '', tasks: [] },
+    { id: 'lb2', name: '批量B', group: '', tasks: [] }
+  ]
+  T.setView('list:lb1')
+  const b1 = await T.addTask('批一 @' + T.todayISO())
+  const b2 = await T.addTask('批二 @' + T.todayISO())
+  const b3 = await T.addTask('批三')
+  await T.updateTask(b3.id, { blockedBy: b1.id }, true)
+  const c1 = await T.addTask('批四（不参与本次批量）')
+  const c2 = await T.addTask('批五（被批四阻塞）')
+  await T.updateTask(c2.id, { blockedBy: c1.id }, true)
+  ok(T.blockerOf(T.findTask(c2.id).task)?.id === c1.id, 'blockerOf 返回未完成的前置任务')
+  ok((await T.toggleTask(c2.id)) === false && T.findTask(c2.id).task.status === 'todo', '前置未完成时拒绝完成')
+  ok((await T.batchSetStatus([b1.id, b2.id, c2.id], 'done')) === 2, '批量完成跳过被阻塞任务')
+  ok(
+    T.findTask(b1.id).task.status === 'done' &&
+      T.findTask(b2.id).task.status === 'done' &&
+      T.findTask(c2.id).task.status === 'todo',
+    '批量完成结果正确'
+  )
+  ok(T.blockerOf(T.findTask(b3.id).task) === null, '同批完成后前置阻塞解除')
+  ok((await T.batchSetDue([b3.id], '2026-12-30')) === 1 && T.findTask(b3.id).task.due === '2026-12-30', '批量改截止日期')
+  ok((await T.batchMoveToList([b3.id], 'lb2')) === 1 && T.findTask(b3.id).list.id === 'lb2', '批量移动到指定清单')
+  trashFile = []
+  ok((await T.batchRemove([b3.id])) === 1 && !T.findTask(b3.id) && trashFile.length === 1, '批量删除进回收站')
+  const archTask = T.findTask(b1.id).task
+  archTask.status = 'done'
+  archTask.doneAt = T.shiftISO(-40)
+  ok((await T.archiveCompletedBefore(30)) >= 1 && T.findTask(b1.id).task.archived === true, '归档 30 天前已完成任务')
+  T.setView('done')
+  tasks.showArchived = false
+  ok(!T.visibleItems(true).some((i) => i.task.id === b1.id), '默认已完成视图不显示已归档')
+  tasks.showArchived = true
+  ok(T.visibleItems(true).some((i) => i.task.id === b1.id), '开启显示已归档后出现')
+  tasks.showArchived = false
+  await T.setArchived(b1.id, false)
+  ok(!T.findTask(b1.id).task.archived, '取消归档')
+  const tplList = await T.createList('习惯模板', '')
+  ok((await T.applyListTemplate(tplList.id, 'habit')) === 3 && T.findList(tplList.id).tasks.length === 3, '习惯模板生成 3 条任务')
+  ok(
+    T.findList(tplList.id).tasks.some((t) => t.repeat === 'daily') &&
+      T.findList(tplList.id).tasks.some((t) => t.repeat === 'weekdays') &&
+      T.findList(tplList.id).tasks.some((t) => t.repeat === 'weekly'),
+    '习惯模板带重复规则'
+  )
+  ok((await T.applyListTemplate(tplList.id, 'blank')) === 0, '空白模板不预置任务')
+
   section('性能基准（1000 条任务）')
   T.clearFilters()
   T.setView('all')

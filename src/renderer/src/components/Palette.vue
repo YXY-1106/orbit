@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { SearchHit } from '../../../shared/types'
 import { searchIndex } from '../composables/useSearchIndex'
+import * as T from '../stores/tasks'
 
 /**
  * 通用命令面板：
@@ -19,11 +20,31 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'open', relPath: string, line?: number): void
+  /** 在搜索结果里选中一条任务：跳到清单页并打开它的详情 */
+  (e: 'open-task', taskId: string): void
 }>()
 
 const keyword = ref('')
 const results = ref<SearchHit[]>([])
 const active = ref(0)
+
+/** 任务搜索结果：标题 / 备注 / 标签 / 子任务 / 清单名，最多 8 条，排在笔记结果之后 */
+const taskHits = computed(() => {
+  if (props.mode !== 'search') return []
+  const q = keyword.value.trim().toLowerCase()
+  if (!q) return []
+  return T.allItems()
+    .filter((item) => {
+      const t = item.task
+      const hay = [t.title, t.note, item.list.name, ...t.tags, ...t.subtasks.map((s) => s.title)]
+        .join(' ')
+        .toLowerCase()
+      return hay.includes(q)
+    })
+    .slice(0, 8)
+})
+
+const totalHits = computed(() => results.value.length + taskHits.value.length)
 const inputEl = ref<HTMLInputElement | null>(null)
 let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -92,19 +113,30 @@ function schedule(): void {
 }
 
 function move(delta: number): void {
-  if (!results.value.length) return
-  active.value = (active.value + delta + results.value.length) % results.value.length
+  const total = totalHits.value
+  if (!total) return
+  active.value = (active.value + delta + total) % total
 }
 
 function openCurrent(): void {
-  const hit = results.value[active.value]
-  if (!hit) return
-  emit('open', hit.relPath, hit.line > 1 ? hit.line : undefined)
+  if (active.value < results.value.length) {
+    const hit = results.value[active.value]
+    if (!hit) return
+    emit('open', hit.relPath, hit.line > 1 ? hit.line : undefined)
+    return
+  }
+  const task = taskHits.value[active.value - results.value.length]
+  if (task) emit('open-task', task.task.id)
 }
 
 function openAt(index: number): void {
   const hit = results.value[index]
   if (hit) emit('open', hit.relPath, hit.line > 1 ? hit.line : undefined)
+}
+
+function openTaskAt(index: number): void {
+  const task = taskHits.value[index]
+  if (task) emit('open-task', task.task.id)
 }
 
 function onKeydown(e: KeyboardEvent): void {
@@ -124,6 +156,8 @@ function onKeydown(e: KeyboardEvent): void {
 }
 
 onMounted(async () => {
+  // 任务可能还没被任何页面加载过：搜索前先补读一次，加载完 computed 会自动更新
+  if (!T.tasks.loaded) void T.loadTasks()
   // 预填关键词：watch(keyword) 会走正常的防抖查询流程，这里只负责赋值
   if (props.initialQuery) keyword.value = props.initialQuery
   else if (props.mode === 'quick') updateQuick()
@@ -170,7 +204,19 @@ watch(
           <span v-if="mode === 'search'" class="hit-snippet">{{ hit.snippet }}</span>
           <span class="hit-path">{{ hit.relPath }}</span>
         </button>
-        <div v-if="!results.length" class="palette-empty">
+        <button
+          v-for="(item, i) in taskHits"
+          :key="`task-${item.task.id}`"
+          class="hit task-hit"
+          :class="{ on: active === results.length + i }"
+          @click="openTaskAt(i)"
+          @mouseenter="active = results.length + i"
+        >
+          <span class="hit-kind">任务</span>
+          <span class="hit-title">{{ item.task.title }}</span>
+          <span class="hit-path">{{ item.list.name }}{{ item.task.due ? ` · ${T.shortDate(item.task.due)}` : '' }}</span>
+        </button>
+        <div v-if="!totalHits" class="palette-empty">
           {{
             mode === 'search' && !searchIndex.ready
               ? '正在建立全文索引，稍候即可搜索…'
@@ -274,6 +320,21 @@ watch(
   padding: 26px;
   text-align: center;
   font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.task-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hit-kind {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
   color: var(--ink-3);
 }
 </style>

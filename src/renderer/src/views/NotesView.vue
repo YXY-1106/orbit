@@ -6,6 +6,7 @@ import FileViewer from '../components/FileViewer.vue'
 import Palette from '../components/Palette.vue'
 import SplitHandle from '../components/SplitHandle.vue'
 import type { NoteHistoryEntry, SearchHit, WorkspaceNode } from '../../../shared/types'
+import { isImagePath, PREVIEWABLE_RE } from '../../../shared/fileKinds'
 import type { TreeEditing } from '../types/tree'
 import type { NoteTab } from '../stores/notes'
 import { setWorkspaceConfig, workspace } from '../composables/useWorkspace'
@@ -14,6 +15,8 @@ import { layout, saveLayout } from '../composables/useLayout'
 import { blockKeymap, useKeyCommand } from '../composables/useKeymap'
 import { notesUi } from '../composables/useNotesUi'
 import { normalizeKey, slugify } from '../editor/slug'
+import { go } from '../composables/useNav'
+import * as T from '../stores/tasks'
 import {
   notes,
   applyLocalChange,
@@ -131,11 +134,23 @@ const modeLabel = computed(() => MODES.find((m) => m.key === notes.mode)?.label 
 
 let offExternal: (() => void) | null = null
 
-/** 能在应用内预览的只读文件类型；其余交给系统默认程序 */
-const PREVIEWABLE_RE = /\.(pdf|png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i
-
 /** 当前标签是只读文件时，右侧换成文件查看器 */
 const isFileTab = computed(() => tabKindOf(notes.active) === 'file')
+
+/** 当前查看的图片所在目录里的全部图片，按文件树顺序排，供左右方向键切换 */
+const siblingImages = computed<string[]>(() => {
+  const active = notes.active
+  if (!active || !isImagePath(active)) return []
+  const parent = parentOf(active)
+  const nodes = parent ? findNode(workspace.tree, parent)?.children ?? [] : workspace.tree
+  return nodes.filter((n) => n.type === 'file' && isImagePath(n.name)).map((n) => n.relPath)
+})
+
+/** 图片查看器里按方向键 / 点切换按钮：沿用文件标签的打开逻辑，不触发附件询问 */
+function openSiblingImage(relPath: string): void {
+  expandPath(relPath)
+  openFile(relPath)
+}
 
 function isNotePath(relPath: string | null | undefined): boolean {
   return !!relPath && /\.md$/i.test(relPath)
@@ -282,7 +297,14 @@ async function activateNode(relPath: string): Promise<void> {
     return
   }
 
-  // 非 Markdown 附件：按工作区配置决定。ask 弹确认，另两档直接打开。
+  // 图片与应用内预览器一一对应，也默认在应用内打开，不算外部附件
+  if (isImagePath(node.name)) {
+    expandPath(relPath)
+    openFile(relPath)
+    return
+  }
+
+  // 其余非 Markdown 附件：按工作区配置决定。ask 弹确认，另两档直接打开。
   const mode = workspace.config.attachmentOpenMode
   if (mode === 'internal') {
     openAttachInternally(node)
@@ -655,6 +677,14 @@ async function handleOpenFile(target: string): Promise<void> {
 }
 
 /** 关掉命令面板时把预填词一起清掉，下次打开是干净的 */
+/** 全局搜索里选中一条任务：跳到清单页并打开它的详情 */
+function openPaletteTask(taskId: string): void {
+  closePalette()
+  T.setView('all')
+  T.tasks.selectedId = taskId
+  go('tasks')
+}
+
 function closePalette(): void {
   palette.value = null
   paletteQuery.value = ''
@@ -1099,6 +1129,7 @@ onUnmounted(() => {
           :force-expand="!!filter.trim()"
           @select="(p) => (notes.selected = p)"
           @open="openFromTree"
+          @open-new-tab="openFromTree"
           @toggle="toggleDir"
           @contextmenu="openMenu"
           @move="handleMove"
@@ -1236,7 +1267,12 @@ onUnmounted(() => {
 
         <div class="editor-row">
           <!-- 只读文件（PDF / 图片）用查看器；笔记才挂编辑器与大纲 -->
-          <FileViewer v-if="isFileTab" :rel-path="notes.active" />
+          <FileViewer
+            v-if="isFileTab"
+            :rel-path="notes.active"
+            :siblings="siblingImages"
+            @open="openSiblingImage"
+          />
           <template v-else>
             <MarkdownEditor
               ref="editorRef"
@@ -1478,6 +1514,7 @@ onUnmounted(() => {
       :initial-query="paletteQuery"
       @close="closePalette"
       @open="openPaletteHit"
+      @open-task="openPaletteTask"
     />
 
     <!-- 双链目标不存在：确认新建 -->

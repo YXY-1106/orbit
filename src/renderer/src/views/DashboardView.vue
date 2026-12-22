@@ -20,7 +20,10 @@ import { notes } from '../stores/notes'
 import * as T from '../stores/tasks'
 import * as P from '../stores/pomodoro'
 import { MODE_LABEL, pm, pmSecond } from '../stores/pomodoro'
-import type { Countdown, RecentNote, WorkspaceNode } from '../../../shared/types'
+import type { Countdown, LabelTone, RecentNote, WorkspaceNode } from '../../../shared/types'
+
+/** 数据里的 tone 值 → CSS class（与 GoalsView 一致） */
+const tagClass = (tone: LabelTone): string => `tone-${tone}`
 
 /**
  * 工作台（v2.0 前的内容都在这一页）：问候、今日快览、最近笔记、
@@ -48,7 +51,9 @@ onMounted(() => {
   void loadRecent()
   void T.loadTasks()
   offGoals = window.orbit.goals.onChanged(() => void loadGoals(true))
-  offTasks = window.orbit.tasks.onChanged(() => void T.loadTasks(true))
+  offTasks = window.orbit.tasks.onChanged((file) => {
+    if (file) T.applyRemote(file)
+  })
 })
 
 onUnmounted(() => {
@@ -169,8 +174,8 @@ function quickPomodoro(): void {
 
 /** 筛选条：全部 + 标记字典 */
 const filterOptions = computed(() => [
-  { id: 'all', name: '全部' },
-  ...goals.labels.map((l) => ({ id: l.id, name: l.name }))
+  { id: 'all', name: '全部', tone: 'gray' as LabelTone },
+  ...goals.labels.map((l) => ({ id: l.id, name: l.name, tone: l.tone }))
 ])
 
 /** 速览卡片：按筛选收窄后取前 4 个目标 */
@@ -349,7 +354,7 @@ function dirText(dir: string): string {
         v-for="opt in filterOptions"
         :key="opt.id"
         class="lb"
-        :class="{ on: goalFilter === opt.id }"
+        :class="[tagClass(opt.tone), { on: goalFilter === opt.id }]"
         @click="goalFilter = opt.id"
         >{{ opt.name }}</span
       >
@@ -362,7 +367,7 @@ function dirText(dir: string): string {
           <div class="sg-code">{{ goal.path || '未关联目录' }}</div>
         </div>
         <div class="sg-labels">
-          <span v-for="id in goal.labels ?? []" :key="id" class="lb" :class="labelOf(id).tone">
+          <span v-for="id in goal.labels ?? []" :key="id" class="lb" :class="tagClass(labelOf(id).tone)">
             {{ labelOf(id).name }}
           </span>
         </div>
@@ -566,7 +571,7 @@ function dirText(dir: string): string {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 15px 20px;
+  padding: calc(var(--ui-row-pad-y) + 5px) 20px;
   border-bottom: 1px solid var(--line-soft);
   cursor: pointer;
   transition: background 0.14s;
@@ -631,31 +636,31 @@ function dirText(dir: string): string {
   line-height: 1.8;
 }
 
-/* 标记 chip 与筛选条：与目标页保持同一套灰阶 */
+/* 标记 chip 与筛选条：与目标页保持同一套柔和彩色 */
 .lb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 10px;
   line-height: 1;
-  padding: 3px 6px;
+  padding: 3px 7px;
   border-radius: 5px;
   white-space: nowrap;
-  background: var(--line-soft);
-  color: var(--ink-2);
+  border: 1px solid transparent;
+  background: var(--tag-bg, var(--line-soft));
+  color: var(--tag-fg, var(--ink-2));
 }
-
-.lb.t1 {
-  background: var(--ink);
-  color: #fff;
-}
-
-.lb.t2 {
-  background: #dde1e6;
-  color: var(--ink);
-}
-
-.lb.t3 {
-  background: var(--paper);
-  color: var(--ink-3);
-  border: 1px solid var(--line);
+.lb.tone-red    { --tag-bg: #fbe9e7; --tag-fg: #b3261e; --tag-bd: #f3cfcb; }
+.lb.tone-orange { --tag-bg: #fff0e2; --tag-fg: #9a4c00; --tag-bd: #f7dcc0; }
+.lb.tone-amber  { --tag-bg: #fdf2dc; --tag-fg: #8a5a00; --tag-bd: #f0dfb4; }
+.lb.tone-green  { --tag-bg: #e8f5ec; --tag-fg: #1b6e3c; --tag-bd: #cfe8d7; }
+.lb.tone-teal   { --tag-bg: #e4f4f1; --tag-fg: #0e6b62; --tag-bd: #c4e5e0; }
+.lb.tone-blue   { --tag-bg: #e8f0fd; --tag-fg: #1e4fa3; --tag-bd: #ccddf5; }
+.lb.tone-violet { --tag-bg: #f1e9fb; --tag-fg: #6b34a8; --tag-bd: #dfcff1; }
+.lb.tone-pink   { --tag-bg: #fcebf1; --tag-fg: #a82860; --tag-bd: #f4cfdf; }
+.lb.tone-gray   { --tag-bg: #eef1f5; --tag-fg: #4e5a6b; --tag-bd: #dde3ea; }
+.lb[class*='tone-'] {
+  border-color: var(--tag-bd, transparent);
 }
 
 .lb-pick {
@@ -667,24 +672,21 @@ function dirText(dir: string): string {
 
 .lb-pick .lb {
   cursor: pointer;
-  border: 1px dashed var(--line);
-  background: var(--paper);
-  color: var(--ink-3);
   padding: 5px 9px;
   font-size: 11px;
+  opacity: 0.6;
   transition: all 0.14s;
 }
 
 .lb-pick .lb:hover {
-  border-color: var(--ink-3);
-  color: var(--ink);
+  opacity: 1;
 }
 
 .lb-pick .lb.on {
-  background: var(--ink);
-  border-color: var(--ink);
-  border-style: solid;
-  color: #fff;
+  opacity: 1;
+  background: var(--active);
+  border-color: var(--ink-4);
+  font-weight: 600;
 }
 
 .dash-subj-grid {

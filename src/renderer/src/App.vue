@@ -16,6 +16,7 @@ import FullWindow from './components/FullWindow.vue'
 import WorkspaceLoading from './components/WorkspaceLoading.vue'
 import CheckinAlertToast from './components/CheckinAlertToast.vue'
 import CheckinAlertWindow from './components/CheckinAlertWindow.vue'
+import QuickCapture from './components/QuickCapture.vue'
 import { loadPomodoro, handlePipAction, flushPomodoro, setMode } from './stores/pomodoro'
 import {
   applyWorkspaceConfig,
@@ -39,6 +40,7 @@ import {
   useKeyCommand
 } from './composables/useKeymap'
 import { applyDefaultMode, notes, openNote, resetNotes } from './stores/notes'
+import { flushPersist as flushTasksPersist } from './stores/tasks'
 import type { OpenFileRequest, OpenWorkspaceResult } from '../../shared/types'
 import type { KeybindingAction } from '../../shared/keybindings'
 
@@ -51,6 +53,8 @@ const isPip = typeof window !== 'undefined' && window.location.hash === '#pip'
 const isFull = typeof window !== 'undefined' && window.location.hash === '#full'
 /** 系统级打卡提醒窗口：独立置顶小窗，只挂提醒卡片，不跑主界面流程 */
 const isAlert = typeof window !== 'undefined' && window.location.hash === '#alert'
+/** 全局快速收集窗口：独立无边框小窗，只挂 QuickCapture */
+const isQuick = typeof window !== 'undefined' && window.location.hash === '#quick'
 
 /**
  * 标签页拖出后的独立窗口：#note=<相对路径>。
@@ -102,13 +106,20 @@ let offWorkspace: (() => void) | null = null
 let offConfig: (() => void) | null = null
 let offPipAction: (() => void) | null = null
 let offOpenFile: (() => void) | null = null
+let offSettings: (() => void) | null = null
+
+/** 把主题写到根元素上：CSS 变量在 tokens.css 里按 data-theme 切换 */
+function applyTheme(theme: string): void {
+  if (theme === 'dark') document.documentElement.setAttribute('data-theme', 'dark')
+  else document.documentElement.removeAttribute('data-theme')
+}
 
 onMounted(async () => {
   // 先把默认排版写进 DOM，避免打开工作区前闪一下默认样式
   applyWorkspaceConfig(workspace.config)
 
-  // 番茄钟只在主窗口加载一次（跨工作区共用）；小窗/全屏/独立笔记窗口都不需要它
-  if (!isPip && !isFull && !isAlert && !isDetached) {
+  // 番茄钟只在主窗口加载一次（跨工作区共用）；小窗/全屏/提醒窗/独立笔记窗口都不需要它
+  if (!isPip && !isFull && !isAlert && !isQuick && !isDetached) {
     void loadPomodoro()
     offPipAction = window.orbit.pomodoro.onAction((action) => {
       if (action === 'toggle' || action === 'reset' || action === 'skip') handlePipAction(action)
@@ -118,11 +129,20 @@ onMounted(async () => {
     })
   }
 
-  if (isPip || isFull || isAlert) {
-    // 这两个窗口不跑工作区流程，别让它们也顶着一层加载遮罩
+  if (isPip || isFull || isAlert || isQuick) {
+    // 这几个窗口不跑工作区流程，别让它们也顶着一层加载遮罩
     endWorkspaceLoading()
     return
   }
+
+  // 主题：启动即按已保存设置应用，并跟随设置变更即时切换（独立笔记窗口同样生效）
+  try {
+    const saved = await window.orbit.settings.get()
+    applyTheme(saved.theme)
+  } catch {
+    // 读设置失败按浅色启动，不阻断流程
+  }
+  offSettings = window.orbit.settings.onChanged((s) => applyTheme(s.theme))
 
   // 快捷键引擎：主窗口与独立笔记窗口都接，小窗 / 全屏不接管键盘
   startKeymap()
@@ -238,6 +258,7 @@ onUnmounted(() => {
   offConfig?.()
   offPipAction?.()
   offOpenFile?.()
+  offSettings?.()
   document.removeEventListener('wheel', onFontWheel, { capture: true })
   if (zoomHintTimer) clearTimeout(zoomHintTimer)
   stopSearchIndexTracking()
@@ -355,6 +376,8 @@ async function openPath(root: string, isClaim = false) {
   beginWorkspaceLoading(isClaim ? '正在创建工作区…' : '正在打开工作区…', root)
 
   try {
+    // 切换工作区前先把清单尚未落盘的防抖写入落到旧工作区，避免写进新工作区
+    await flushTasksPersist()
     if (!isClaim) {
       workspace.root = null
       workspace.name = null
@@ -541,7 +564,8 @@ useKeyCommand('app.switch-workspace', () => {
 
 /* ------------------------------------------------------------------
    页面缩放：档位由主进程统一应用并落盘，只由 Ctrl+= / Ctrl+- / Ctrl+0 控制。
-   Ctrl/⌘ + 滚轮不碰页面缩放，只调正文字号与编辑字号（IDEA 式的滚轮调字号）。
+   Ctrl/⌘ + 滚轮不碰页面缩放，只调正文字号与编辑字号（IDEA 式的滚轮调字号）；
+   图片 / PDF 查看器里例外，由 FileViewer / PdfViewer 自己接管为缩放内容。
    ------------------------------------------------------------------ */
 const zoomHint = ref({ visible: false, text: '' })
 let zoomHintTimer: ReturnType<typeof setTimeout> | null = null
@@ -636,8 +660,8 @@ let fontWheelLast = 0
 
 function onFontWheel(event: WheelEvent): void {
   if (!event.ctrlKey && !event.metaKey) return
-  if (isPip || isFull || isAlert) return
-  // 图片 / PDF 查看器自己用 Ctrl+滚轮缩放内容，这里放行，别改成字号
+  if (isPip || isFull || isAlert || isQuick) return
+  // 图片查看器自己用 Ctrl+滚轮缩放图片，这里放行，别改成字号
   const target = event.target
   if (target instanceof Element && target.closest('[data-image-zoom]')) return
   // 这一下滚轮只用来调字号：挡掉 Chromium 自带缩放，也不让下面的编辑器跟着滚
@@ -742,6 +766,9 @@ function endResize() {
 <template>
   <!-- 系统级打卡提醒窗口：独立置顶小窗，带完整的打卡操作按钮 -->
   <CheckinAlertWindow v-if="isAlert" />
+
+  <!-- 全局快速收集窗口：只挂一行输入框 -->
+  <QuickCapture v-else-if="isQuick" />
 
   <template v-else>
     <!-- 主窗口里的确认浮层：工作区内点「预览」或目标页触发时用 -->

@@ -8,3 +8,4 @@ dist-rebuild/
 .vscode/
 .idea/
 *.local
+.logic-test-*/

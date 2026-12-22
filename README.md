@@ -27,7 +27,7 @@ Orbit 是一款运行在 Windows 上的本地桌面应用，把笔记、目标�
 
 ## 下载
 
-> 当前版本 **v1.1.0**，Windows 11 可用。
+> 当前版本 **v1.3.0**，Windows 11 可用。
 
 前往 [Releases 页面](https://github.com/YXY-1106/orbit/releases) 下载最新安装包。各版本改了什么，见 [更新日志](CHANGELOG.md)。
 

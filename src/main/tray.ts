@@ -10,6 +10,16 @@ import { join } from 'path'
 const TRAY_ICON_SIZE = process.platform === 'darwin' ? 18 : 32
 
 let tray: Tray | null = null
+/** 记住动作回调，任务计数变化时重建菜单用 */
+let trayActionsRef: TrayActions | null = null
+
+/** 托盘上显示的待办摘要：未完成 / 已逾期数量 */
+export interface TraySummary {
+  pending: number
+  overdue: number
+}
+
+let traySummary: TraySummary = { pending: 0, overdue: 0 }
 
 /** 托盘要回调主进程的动作；托盘模块自己不认识主窗口，避免循环依赖 */
 export interface TrayActions {
@@ -59,14 +69,8 @@ export function createTray(actions: TrayActions): boolean {
   }
 
   const instance = new Tray(icon)
-  instance.setToolTip('Orbit')
-
-  const contextMenu = Menu.buildFromTemplate([
-    { label: '打开 Orbit', click: () => actions.onShow() },
-    { type: 'separator' },
-    { label: '退出 Orbit', click: () => actions.onQuit() }
-  ])
-  instance.setContextMenu(contextMenu)
+  trayActionsRef = actions
+  applyMenu(instance, actions)
 
   // Windows / Linux：左键单击直接唤回窗口，右键才弹菜单。
   // macOS 的惯例是单击即弹菜单，不再额外抢 click。
@@ -84,6 +88,37 @@ export function createTray(actions: TrayActions): boolean {
   return true
 }
 
+/** 按当前任务摘要生成托盘菜单与悬浮提示 */
+function applyMenu(instance: Tray, actions: TrayActions): void {
+  const { pending, overdue } = traySummary
+  const tip =
+    pending > 0
+      ? `Orbit · 待办 ${pending} 项${overdue > 0 ? `（逾期 ${overdue}）` : ''}`
+      : 'Orbit'
+  instance.setToolTip(tip)
+  const template: Electron.MenuItemConstructorOptions[] = []
+  if (pending > 0) {
+    template.push({
+      label: `待办 ${pending} 项${overdue > 0 ? ` · 逾期 ${overdue} 项` : ''}`,
+      enabled: false
+    })
+    template.push({ type: 'separator' })
+  }
+  template.push(
+    { label: '打开 Orbit', click: () => actions.onShow() },
+    { type: 'separator' },
+    { label: '退出 Orbit', click: () => actions.onQuit() }
+  )
+  instance.setContextMenu(Menu.buildFromTemplate(template))
+}
+
+/** 任务数据变化 / 工作区切换后刷新托盘上的待办与逾期计数 */
+export function updateTraySummary(summary: TraySummary): void {
+  traySummary = { pending: Math.max(0, summary.pending), overdue: Math.max(0, summary.overdue) }
+  if (!tray || tray.isDestroyed() || !trayActionsRef) return
+  applyMenu(tray, trayActionsRef)
+}
+
 /** 托盘是否真的可用（图标是否还活着） */
 export function hasTray(): boolean {
   return !!tray && !tray.isDestroyed()
@@ -93,4 +128,5 @@ export function hasTray(): boolean {
 export function destroyTray(): void {
   if (tray && !tray.isDestroyed()) tray.destroy()
   tray = null
+  trayActionsRef = null
 }

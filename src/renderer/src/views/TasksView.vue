@@ -4,6 +4,7 @@ import DatePicker from '../components/DatePicker.vue'
 import Select from '../components/Select.vue'
 import type { SelectOption } from '../components/Select.vue'
 import { allGoals, loadGoals } from '../stores/goals'
+import * as P from '../stores/pomodoro'
 import * as T from '../stores/tasks'
 import { tasks } from '../stores/tasks'
 import {
@@ -14,7 +15,7 @@ import {
   toggleSubOpen,
   updateTask
 } from '../stores/tasks'
-import type { Task, TaskPriority, TaskStatus, TasksFile } from '../../../shared/types'
+import type { RepeatRule, Task, TaskPriority, TaskStatus, TaskTrashEntry } from '../../../shared/types'
 import { useKeyCommand } from '../composables/useKeymap'
 
 /**
@@ -35,6 +36,270 @@ const grouped = computed(() => T.groupedItems(items.value))
 const selected = computed(() => T.findTask(tasks.selectedId))
 const tagOptions = computed(() => T.allTags())
 const goalOptions = computed(() => allGoals())
+
+/** 某任务累计专注（按 taskId 统计番茄钟记录；旧记录没有 taskId 不计入） */
+function focusStats(taskId: string): { count: number; minutes: number } {
+  let count = 0
+  let minutes = 0
+  for (const r of P.pm.records) {
+    if (r.taskId === taskId) {
+      count += 1
+      minutes += r.minutes
+    }
+  }
+  return { count, minutes }
+}
+
+const detailFocus = computed(() => (detailTask.value ? focusStats(detailTask.value.id) : null))
+
+/** 从任务详情直接开始专注：绑定任务、跳到番茄钟并计时 */
+function startFocus(task: Task): void {
+  P.selectTask(task.id)
+  emit('navigate', 'pomodoro')
+  if (P.pm.state.mode === 'focus') {
+    if (!P.pm.state.running) P.start()
+  } else {
+    P.setMode('focus', true)
+  }
+}
+
+/* ------------------------------------------------------------------
+   多选与批量操作
+   ------------------------------------------------------------------ */
+
+const checkedIds = ref<string[]>([])
+let lastCheckedId: string | null = null
+
+function isChecked(id: string): boolean {
+  return checkedIds.value.includes(id)
+}
+
+function toggleChecked(id: string, e?: MouseEvent): void {
+  const ids = items.value.map((i) => i.task.id)
+  if (e?.shiftKey && lastCheckedId) {
+    const a = ids.indexOf(lastCheckedId)
+    const b = ids.indexOf(id)
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a < b ? [a, b] : [b, a]
+      checkedIds.value = [...new Set([...checkedIds.value, ...ids.slice(lo, hi + 1)])]
+      lastCheckedId = id
+      return
+    }
+  }
+  if (checkedIds.value.includes(id)) checkedIds.value = checkedIds.value.filter((x) => x !== id)
+  else checkedIds.value = [...checkedIds.value, id]
+  lastCheckedId = id
+}
+
+function checkAll(): void {
+  checkedIds.value = items.value.map((i) => i.task.id)
+}
+
+function clearChecked(): void {
+  checkedIds.value = []
+  lastCheckedId = null
+}
+
+const moveTargetOptions = computed<SelectOption[]>(() => [
+  { value: '', label: '移动到清单…' },
+  ...tasks.lists.map((l) => ({ value: l.id, label: l.name }))
+])
+
+async function batchStatus(status: TaskStatus): Promise<void> {
+  const n = await T.batchSetStatus(checkedIds.value, status)
+  showToast(status === 'done' ? `已完成 ${n} 项` : `已设为未开始 ${n} 项`)
+  clearChecked()
+}
+
+async function batchDue(offset: number): Promise<void> {
+  const due = T.shiftISO(offset)
+  const n = await T.batchSetDue(checkedIds.value, due)
+  showToast(offset === 0 ? `已把 ${n} 项设为今天` : `已把 ${n} 项顺延到 ${T.shortDate(due)}`)
+  clearChecked()
+}
+
+async function batchMove(listId: string): Promise<void> {
+  if (!listId) return
+  const n = await T.batchMoveToList(checkedIds.value, listId)
+  showToast(`已移动 ${n} 项`)
+  clearChecked()
+}
+
+async function batchDelete(): Promise<void> {
+  const n = await T.batchRemove(checkedIds.value)
+  showToast(`已删除 ${n} 项，可在回收站找回`)
+  clearChecked()
+}
+
+/* ------------------------------------------------------------------
+   今日规划：待安排（无日期任务）
+   ------------------------------------------------------------------ */
+
+const unscheduled = computed(() => {
+  if (tasks.view !== 'today' || tasks.mode !== 'list') return []
+  return T.allItems()
+    .filter(
+      (i) =>
+        i.task.status !== 'done' && !i.task.archived && !i.task.due && !i.task.scheduled
+    )
+    .slice(0, 40)
+})
+
+async function planTask(id: string, offset: number): Promise<void> {
+  await updateTask(id, { due: T.shiftISO(offset) }, true)
+  showToast(offset === 0 ? '已安排到今天' : '已安排到明天')
+}
+
+/* ------------------------------------------------------------------
+   归档 / 依赖 / 清单模板
+   ------------------------------------------------------------------ */
+
+async function archiveOld(): Promise<void> {
+  const n = await T.archiveCompletedBefore(30)
+  showToast(n ? `已归档 ${n} 条 30 天前完成的任务` : '没有 30 天前完成的任务')
+}
+
+const blockerOptions = computed<SelectOption[]>(() => {
+  const selfId = detailTask.value?.id
+  return [
+    { value: '', label: '无前置任务' },
+    ...T.allItems()
+      .filter(
+        (i) =>
+          i.task.id !== selfId &&
+          i.task.status !== 'done' &&
+          !i.task.archived
+      )
+      .map((i) => ({ value: i.task.id, label: `${i.list.name} · ${i.task.title}` }))
+  ]
+})
+
+const listTemplate = ref<T.ListTemplate>('blank')
+
+function onTemplatePick(v: string): void {
+  listTemplate.value = v as T.ListTemplate
+}
+
+/* ------------------------------------------------------------------
+   统计复盘
+   ------------------------------------------------------------------ */
+
+const statsModal = ref(false)
+
+function openStats(): void {
+  statsModal.value = true
+}
+
+const stats = computed(() => {
+  const all = T.allItems()
+  const active = all.filter((i) => i.task.status !== 'done' && !i.task.archived)
+  const done = all.filter((i) => i.task.status === 'done' && !i.task.archived)
+  const overdue = active.filter((i) => !!i.task.due && i.task.due < T.todayISO())
+  const days: { key: string; label: string; count: number }[] = []
+  for (let n = 13; n >= 0; n--) {
+    const key = T.shiftISO(-n)
+    days.push({
+      key,
+      label: key.slice(5),
+      count: done.filter((i) => i.task.doneAt === key).length
+    })
+  }
+  const maxDay = Math.max(1, ...days.map((d) => d.count))
+  const lists = tasks.lists
+    .map((l) => {
+      const total = l.tasks.filter((t) => !t.archived).length
+      const d = l.tasks.filter((t) => t.status === 'done' && !t.archived).length
+      return {
+        id: l.id,
+        name: l.name,
+        total,
+        done: d,
+        active: total - d,
+        rate: total ? Math.round((d / total) * 100) : 0
+      }
+    })
+    .filter((x) => x.total > 0)
+    .sort((a, b) => b.total - a.total)
+  const taskIds = new Set(all.map((i) => i.task.id))
+  let focusMin = 0
+  let focusCount = 0
+  for (const r of P.pm.records) {
+    if (r.taskId && taskIds.has(r.taskId)) {
+      focusMin += r.minutes
+      focusCount += 1
+    }
+  }
+  const estimateMin = all
+    .filter((i) => !i.task.archived && i.task.estimate)
+    .reduce((sum, i) => sum + (i.task.estimate || 0), 0)
+  const total = active.length + done.length
+  const doneRate = total ? Math.round((done.length / total) * 100) : 0
+  return {
+    active: active.length,
+    done: done.length,
+    overdue: overdue.length,
+    days,
+    maxDay,
+    lists,
+    focusMin,
+    focusCount,
+    estimateMin,
+    doneRate
+  }
+})
+
+function fmtMinutes(min: number): string {
+  if (!min) return '0 分钟'
+  if (min < 60) return `${min} 分钟`
+  const h = Math.floor(min / 60)
+  const m = min % 60
+  return m ? `${h} 小时 ${m} 分钟` : `${h} 小时`
+}
+
+async function exportIcs(range: '30d' | 'all'): Promise<void> {
+  const res = await window.orbit.tasks.exportIcs(range)
+  if (res.canceled) return
+  if (res.ok) showToast(`已导出日历：${res.path}`)
+  else showToast(res.error || '导出失败')
+}
+
+/* ------------------------------------------------------------------
+   每日提醒设置
+   ------------------------------------------------------------------ */
+
+const reminderModal = ref(false)
+const reminderEnabled = ref(false)
+const reminderTime = ref('09:00')
+
+const reminderTimeOptions = computed<SelectOption[]>(() => {
+  const base = ['07:00', '08:00', '09:00', '10:00', '12:00', '14:00', '18:00', '20:00', '21:00', '22:00']
+  const all = base.includes(reminderTime.value) ? base : [...base, reminderTime.value].sort()
+  return all.map((t) => ({ value: t, label: t }))
+})
+
+async function openReminder(): Promise<void> {
+  try {
+    const s = await window.orbit.settings.get()
+    reminderEnabled.value = s.taskReminder?.enabled === true
+    reminderTime.value = s.taskReminder?.time || '09:00'
+  } catch {
+    reminderEnabled.value = false
+    reminderTime.value = '09:00'
+  }
+  reminderModal.value = true
+}
+
+async function saveReminder(): Promise<void> {
+  try {
+    await window.orbit.settings.set({
+      taskReminder: { enabled: reminderEnabled.value, time: reminderTime.value }
+    })
+    reminderModal.value = false
+    showToast(reminderEnabled.value ? `已开启每日 ${reminderTime.value} 清单提醒` : '已关闭每日清单提醒')
+  } catch {
+    showToast('保存提醒设置失败')
+  }
+}
 
 /** 下拉框统一走全站 Select 组件，选项在这里一次性整理成 { value, label } */
 const groupByOptions: SelectOption[] = [
@@ -65,6 +330,20 @@ const detailPrioOptions: SelectOption[] = [
   { value: 'medium', label: 'P2' },
   { value: 'low', label: 'P3' }
 ]
+const repeatOptions: SelectOption[] = [
+  { value: '', label: '不重复' },
+  { value: 'daily', label: '每天' },
+  { value: 'weekdays', label: '工作日' },
+  { value: 'weekly', label: '每周' },
+  { value: 'monthly', label: '每月' }
+]
+const templateOptions: SelectOption[] = [
+  { value: 'blank', label: '空白清单' },
+  { value: 'exam', label: '考试周计划' },
+  { value: 'habit', label: '每日习惯' },
+  { value: 'chapter', label: '章节刷题' }
+]
+
 const goalSelectOptions = computed<SelectOption[]>(() => [
   { value: '', label: '未关联' },
   ...goalOptions.value.map((goal) => ({ value: goal.id, label: goal.name }))
@@ -197,7 +476,7 @@ async function ctxAct(action: string): Promise<void> {
     else if (action === 'dellist') {
       const res = await T.removeList(id)
       if (res) {
-        showToast(`清单「${res.list.name}」已移至回收目录`, async () => {
+        showToast(`清单「${res.list.name}」已移至回收站`, async () => {
           await T.restoreList(res.list, res.index)
         })
       }
@@ -213,7 +492,7 @@ async function ctxAct(action: string): Promise<void> {
   else if (action === 'deltask') {
     const res = await T.removeTask(id)
     if (res) {
-      showToast(`任务「${res.task.title}」已移至回收目录`, async () => {
+      showToast(`任务「${res.task.title}」已移至回收站`, async () => {
         await T.restoreTask(res)
       })
     }
@@ -273,6 +552,7 @@ function openListModal(opts: { id?: string; group?: string } = {}): void {
     // 预置分组还没登记时也允许显示，保存时会自动补进名册
   }
   listGroupNew.value = ''
+  if (!list) listTemplate.value = 'blank'
   void nextTick(() => {
     if (!list) nameInput.value?.focus()
   })
@@ -304,8 +584,13 @@ async function saveList(): Promise<void> {
   }
   const created = await T.createList(name, group)
   if (created) {
+    const tpl = listTemplate.value
+    const added = await T.applyListTemplate(created.id, tpl)
+    listTemplate.value = 'blank'
     listModal.value = false
-    showToast(`已新建清单「${name}」${group ? `，归入「${group}」` : ''}`)
+    showToast(
+      `已新建清单「${name}」${group ? `，归入「${group}」` : ''}${added ? `，预置 ${added} 条模板任务` : ''}`
+    )
   }
 }
 
@@ -379,7 +664,7 @@ async function manageGroupChange(id: string, value: string): Promise<void> {
 async function manageDelete(id: string): Promise<void> {
   const res = await T.removeList(id)
   if (res) {
-    showToast(`清单「${res.list.name}」已移至回收目录`, async () => {
+    showToast(`清单「${res.list.name}」已移至回收站`, async () => {
       await T.restoreList(res.list, res.index)
     })
   }
@@ -408,16 +693,33 @@ const addInput = ref<HTMLInputElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
+const addPreview = computed(() => {
+  const raw = addText.value.trim()
+  if (!raw) return null
+  const p = T.parseQuickInput(raw)
+  const parts: string[] = []
+  if (p.title !== raw) parts.push(`标题「${p.title}」`)
+  if (p.priority) parts.push(T.PRIO_TEXT[p.priority])
+  if (p.estimate) parts.push(`${p.estimate} 分钟`)
+  if (p.due) parts.push(`截止 ${T.shortDate(p.due)}`)
+  for (const tag of p.tags) parts.push(`#${tag}`)
+  return parts.length ? parts.join(' · ') : null
+})
+
 async function addTask(): Promise<void> {
   const raw = addText.value.trim()
   if (!raw) return
+  if (tasks.view === 'done') return
   const created = await T.addTask(raw)
   if (!created) {
     showToast('先写任务标题')
     return
   }
   addText.value = ''
-  showToast(`已添加到「${T.targetList().name}」`)
+  const autoDue = (tasks.view === 'today' || tasks.view === 'week') && !T.parseQuickInput(raw).due
+  showToast(
+    `已添加到「${T.targetList().name}」${autoDue ? '，截止今天' : ''}`
+  )
 }
 
 function metaOf(task: Task): string[] {
@@ -436,6 +738,12 @@ function metaOf(task: Task): string[] {
   if (task.subtasks.length) {
     out.push(`子任务 ${task.subtasks.filter((s) => s.done).length}/${task.subtasks.length}`)
   }
+  if (task.repeat) out.push(T.REPEAT_LABEL[task.repeat])
+  if (task.blockedBy) {
+    const blocker = T.findTask(task.blockedBy)
+    if (blocker && blocker.task.status !== 'done') out.push(`等待「${blocker.task.title}」`)
+  }
+  if (task.archived) out.push('已归档')
   if (task.status === 'doing') out.push('进行中')
   if (task.status === 'done' && task.doneAt) out.push(`完成 ${T.shortDate(task.doneAt)}`)
   return out
@@ -452,10 +760,20 @@ function isHalf(task: Task): boolean {
 async function toggleDone(task: Task): Promise<void> {
   const wasDone = task.status === 'done'
   const prev = task.status
-  await T.toggleTask(task.id)
+  if (!wasDone) {
+    const blocker = T.blockerOf(task)
+    if (blocker) {
+      showToast(`先完成前置任务「${blocker.title}」`)
+      return
+    }
+  }
+  const ok = await T.toggleTask(task.id)
+  if (!ok) return
   if (!wasDone) {
     showToast(`已完成「${task.title}」`, async () => {
       await updateTask(task.id, { status: prev }, true)
+      // 周期任务完成时自动生成了下一次：撤销完成要把它一并收回
+      await T.undoSpawnedNext(task.id)
     })
   }
 }
@@ -529,7 +847,12 @@ const timeline = computed<TimelineCol[]>(() => {
   const today = T.todayISO()
   const last = T.shiftISO(11)
   const cols: TimelineCol[] = []
-  const overdue = all.filter((i) => i.task.due && i.task.due < today && i.task.status !== 'done')
+  // 时间线落点：有截止看截止，没有截止看计划日期
+  const when = (t: Task): string | null => t.due || t.scheduled
+  const overdue = all.filter((i) => {
+    const d = when(i.task)
+    return d && d < today && i.task.status !== 'done'
+  })
   if (overdue.length) cols.push({ key: 'over', label: '逾期', sub: `${overdue.length} 项`, items: overdue, past: true })
   for (let n = 0; n < 12; n++) {
     const iso = T.shiftISO(n)
@@ -539,16 +862,81 @@ const timeline = computed<TimelineCol[]>(() => {
       key: iso,
       label: T.shortDate(iso),
       sub: n === 0 ? '今天' : WEEK[d.getDay()],
-      items: all.filter((i) => i.task.due === iso),
+      items: all.filter((i) => when(i.task) === iso),
       today: n === 0
     })
   }
-  const later = all.filter((i) => i.task.due && i.task.due > last)
+  const later = all.filter((i) => {
+    const d = when(i.task)
+    return !!d && d > last
+  })
   if (later.length) cols.push({ key: 'later', label: '更晚', sub: `${later.length} 项`, items: later })
-  const nodate = all.filter((i) => !i.task.due)
+  const nodate = all.filter((i) => !when(i.task))
   if (nodate.length) cols.push({ key: 'none', label: '无日期', sub: `${nodate.length} 项`, items: nodate })
   return cols
 })
+
+/* ---------- 看板：已完成列默认只显示近 7 天，避免长期使用后无限膨胀 ---------- */
+
+const showAllDone = ref(false)
+const DONE_RECENT_DAYS = 7
+
+const boardColumns = computed(() => {
+  const all = boardItems.value
+  const doneAll = all.filter((i) => i.task.status === 'done')
+  const cutoff = T.shiftISO(-(DONE_RECENT_DAYS - 1))
+  const doneRecent = doneAll.filter((i) => (i.task.doneAt || '') >= cutoff)
+  return [
+    {
+      key: 'todo' as TaskStatus,
+      label: '未开始',
+      items: all.filter((i) => i.task.status === 'todo'),
+      total: 0
+    },
+    {
+      key: 'doing' as TaskStatus,
+      label: '进行中',
+      items: all.filter((i) => i.task.status === 'doing'),
+      total: 0
+    },
+    {
+      key: 'done' as TaskStatus,
+      label: '已完成',
+      items: showAllDone.value ? doneAll : doneRecent,
+      total: doneAll.length
+    }
+  ]
+})
+
+/* ------------------------------------------------------------------
+   回收站
+   ------------------------------------------------------------------ */
+
+const trashModal = ref(false)
+
+function openTrash(): void {
+  trashModal.value = true
+  void T.loadTrash(true)
+}
+
+async function restoreTrashEntry(entry: TaskTrashEntry): Promise<void> {
+  const ok = await T.restoreFromTrash(entry)
+  if (ok) showToast(`已恢复「${entry.label}」`)
+}
+
+async function clearTrash(): Promise<void> {
+  await T.clearTaskTrash()
+  showToast('回收站已清空')
+}
+
+function trashTime(ts: number): string {
+  const d = new Date(ts)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
 
 /* ------------------------------------------------------------------
    详情面板
@@ -561,13 +949,25 @@ const addingSub = ref(false)
 
 async function setStatus(status: TaskStatus): Promise<void> {
   if (!detailTask.value) return
+  if (status === 'done' && detailTask.value.status !== 'done') {
+    const blocker = T.blockerOf(detailTask.value)
+    if (blocker) {
+      showToast(`先完成前置任务「${blocker.title}」`)
+      return
+    }
+  }
   await updateTask(detailTask.value.id, { status }, true)
 }
 
 function onTitleInput(e: Event): void {
   if (!detailTask.value) return
-  detailTask.value.title = (e.target as HTMLInputElement).value
-  schedulePersist()
+  // 标题清空时只改内存、不落盘；失焦 / 切换任务时恢复最后一条有效标题
+  T.setTaskTitle(detailTask.value.id, (e.target as HTMLInputElement).value)
+}
+
+function onTitleBlur(): void {
+  if (!detailTask.value) return
+  void T.finalizeTitle(detailTask.value.id)
 }
 
 function onNoteInput(e: Event): void {
@@ -607,7 +1007,7 @@ async function deleteSelectedTask(): Promise<void> {
   if (!detailTask.value) return
   const res = await T.removeTask(detailTask.value.id)
   if (res) {
-    showToast(`任务「${res.task.title}」已移至回收目录`, async () => {
+    showToast(`任务「${res.task.title}」已移至回收站`, async () => {
       await T.restoreTask(res)
     })
   }
@@ -636,6 +1036,8 @@ function startResize(e: MouseEvent): void {
    键位可在设置里改；这里只声明行为。
    ------------------------------------------------------------------ */
 useKeyCommand('app.new', () => {
+  // 已完成视图不显示添加栏：先回到全部任务再聚焦输入框
+  if (tasks.view === 'done') T.setView('all')
   // 看板 / 时间线没有底部输入框，退回「新建任务」按钮所在的位置
   if (!addInput.value) {
     T.setMode('list')
@@ -667,18 +1069,44 @@ useKeyCommand('tasks.rename', () => {
   return true
 })
 
+useKeyCommand('tasks.complete', () => {
+  const found = T.findTask(tasks.selectedId)
+  if (!found) return false
+  void toggleDone(found.task)
+  return true
+})
+
+useKeyCommand('tasks.delete', () => {
+  if (!detailTask.value) return false
+  void deleteSelectedTask()
+  return true
+})
+
+useKeyCommand('tasks.close-detail', () => {
+  if (!tasks.selectedId) return false
+  tasks.selectedId = null
+  return true
+})
+
 /* ------------------------------------------------------------------
    生命周期
    ------------------------------------------------------------------ */
 
 let offTasks: (() => void) | null = null
+let offOpenView: (() => void) | null = null
 
 onMounted(async () => {
   void loadTasks()
   void loadGoals()
-  offTasks = window.orbit.tasks.onChanged((file: TasksFile) => {
-    // 别的窗口改了同一份数据：强制重读，别把本地旧内存写回去覆盖
-    if (file) void loadTasks(true)
+  void T.loadTrash()
+  offTasks = window.orbit.tasks.onChanged((file) => {
+    // 别的窗口改了同一份数据：没有未落盘输入就直接应用，正在输入时等落盘后再重读
+    if (file) T.applyRemote(file)
+  })
+  // 点每日提醒通知：主进程让切到「今天」视图
+  offOpenView = window.orbit.tasks.onOpenView((view) => {
+    T.setMode('list')
+    T.setView(view)
   })
   document.addEventListener('click', closeCtx)
   window.addEventListener('beforeunload', onBeforeUnload)
@@ -686,6 +1114,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   offTasks?.()
+  offOpenView?.()
   document.removeEventListener('click', closeCtx)
   window.removeEventListener('beforeunload', onBeforeUnload)
   window.clearTimeout(toastTimer)
@@ -697,12 +1126,25 @@ function onBeforeUnload(): void {
 }
 
 watch(
+  () => tasks.view,
+  () => clearChecked()
+)
+
+watch(
   () => tasks.selectedId,
-  () => {
+  (_id, prev) => {
+    // 切走前把空标题收尾，避免留下一个空标题任务停留在内存里
+    if (prev) void T.finalizeTitle(prev)
     addingSub.value = false
     subDraft.value = ''
   }
 )
+
+/** 文件损坏只读时：用户修好文件后点按钮重新读取（读成功即解除只读） */
+async function reloadAfterFix(): Promise<void> {
+  tasks.notice = ''
+  await loadTasks(true)
+}
 </script>
 
 <template>
@@ -719,6 +1161,7 @@ watch(
             { key: 'all', label: '全部任务' },
             { key: 'today', label: '今天' },
             { key: 'week', label: '近 7 天' },
+            { key: 'overdue', label: '逾期' },
             { key: 'done', label: '已完成' }
           ]"
           :key="opt.key"
@@ -799,15 +1242,32 @@ watch(
         <button class="tk-manage" data-tip="重命名、换分组、排序、删除清单" @click="manageModal = true">
           管理
         </button>
+        <button class="tk-manage" data-tip="找回删除的清单与任务" @click="openTrash">
+          回收站{{ tasks.trash.length ? ` ${tasks.trash.length}` : '' }}
+        </button>
       </div>
     </aside>
 
     <!-- 中：任务区 -->
     <div class="tk-main">
+      <div v-if="tasks.readOnly" class="tk-banner danger">
+        <div class="tk-banner-txt">
+          <b>{{ tasks.corruptError || '清单数据文件损坏' }}</b>
+          <span>当前处于只读保护，所有改动都不会保存。</span>
+          <span v-if="tasks.backupPath">原文件已备份到 {{ tasks.backupPath }}，可修复后重新加载。</span>
+        </div>
+        <button class="sbtn" @click="reloadAfterFix">已修复，重新加载</button>
+      </div>
+      <div v-else-if="tasks.notice" class="tk-banner">
+        <div class="tk-banner-txt">{{ tasks.notice }}</div>
+        <button class="sbtn" @click="tasks.notice = ''">知道了</button>
+      </div>
       <div class="tk-bar">
         <h2>{{ title }}</h2>
         <span class="cnt">{{ count }} 项</span>
         <div class="right">
+          <button class="tk-tool" data-tip="每日清单提醒（今日待办 / 逾期摘要）" @click="openReminder">提醒</button>
+          <button class="tk-tool" data-tip="完成趋势、清单完成率与专注统计" @click="openStats">统计</button>
           <input ref="searchInput" v-model="tasks.q" class="tk-search" type="text" placeholder="搜索任务…" />
           <div class="seg" id="tkMode">
             <button
@@ -860,21 +1320,51 @@ watch(
         >
           只看逾期
         </button>
+        <template v-if="tasks.view === 'done'">
+          <button class="tk-fbtn" data-tip="把 30 天前完成的任务收起来，仍可打开「显示已归档」查看" @click="archiveOld">
+            归档 30 天前
+          </button>
+          <button class="tk-fbtn" :class="{ on: tasks.showArchived }" @click="tasks.showArchived = !tasks.showArchived">
+            显示已归档
+          </button>
+        </template>
         <button v-if="hasFilter" class="tk-fbtn" @click="T.clearFilters()">清除筛选</button>
         <span v-if="manualDrag" class="tk-dragtip">拖动行可调整顺序</span>
       </div>
 
-      <div class="tk-addbar">
+      <div v-if="checkedIds.length" class="tk-batch">
+        <span class="tk-batch-n">已选 {{ checkedIds.length }} 项</span>
+        <button class="tk-fbtn" @click="batchStatus('done')">完成</button>
+        <button class="tk-fbtn" @click="batchStatus('todo')">未开始</button>
+        <button class="tk-fbtn" @click="batchDue(0)">今天</button>
+        <button class="tk-fbtn" @click="batchDue(1)">明天</button>
+        <Select
+          class="tk-batch-move"
+          :model-value="''"
+          :options="moveTargetOptions"
+          @update:model-value="batchMove"
+        />
+        <button class="tk-fbtn danger" @click="batchDelete">删除</button>
+        <button class="tk-fbtn" @click="checkAll">全选</button>
+        <button class="tk-fbtn" @click="clearChecked">取消</button>
+      </div>
+
+      <div v-if="tasks.view !== 'done'" class="tk-addbar">
         <div class="tk-add">
           <input
             ref="addInput"
             v-model="addText"
             type="text"
-            placeholder="添加任务，回车创建…"
+            :placeholder="tasks.view === 'today' || tasks.view === 'week' ? '添加任务（默认截止今天），回车创建…' : '添加任务，回车创建…'"
             @keydown.enter="addTask"
           />
-          <span class="hint">#标签 · !高 · 10m · @11-25</span>
+          <span class="hint" :class="{ preview: !!addPreview }">
+            {{ addPreview || '#标签 · !高 · 10m · @11-25 · @明天' }}
+          </span>
         </div>
+      </div>
+      <div v-else class="tk-addbar tk-addbar-off">
+        <span class="tk-addbar-hint">已完成视图只读；回到其他视图可继续添加任务。</span>
       </div>
 
       <div class="tk-body" :class="{ flush: tasks.mode !== 'list' }">
@@ -904,6 +1394,12 @@ watch(
                 @drop="onDrop($event, item.task.id)"
                 @dragend="onDragEnd"
               >
+                <button
+                  class="tk-sel"
+                  :class="{ on: isChecked(item.task.id) }"
+                  data-tip="选择（Shift 连选）"
+                  @click.stop="toggleChecked(item.task.id, $event)"
+                >{{ isChecked(item.task.id) ? '✓' : '' }}</button>
                 <div
                   class="tk-cb"
                   :class="{ on: item.task.status === 'done', half: isHalf(item.task) }"
@@ -950,30 +1446,39 @@ watch(
           <div v-else class="tk-empty">
             <span class="mk">— —</span>这里还没有任务<br />在上面输入框敲一行，回车就建好了
           </div>
+          <!-- 今日规划：把没有日期的任务一键安排到今天 / 明天 -->
+          <div v-if="unscheduled.length" class="tk-plan">
+            <div class="tk-plan-h">
+              待安排<span class="n">{{ unscheduled.length }}</span>
+              <span class="tk-plan-tip">没有日期的任务，点一下安排到今天或明天</span>
+            </div>
+            <div v-for="item in unscheduled" :key="`plan-${item.task.id}`" class="tk-plan-row">
+              <span class="tk-plan-title" @click="tasks.selectedId = item.task.id">{{ item.task.title }}</span>
+              <span class="tk-plan-list">{{ item.list.name }}</span>
+              <button class="tk-mini" @click="planTask(item.task.id, 0)">今天</button>
+              <button class="tk-mini" @click="planTask(item.task.id, 1)">明天</button>
+            </div>
+          </div>
         </template>
 
         <!-- 看板 -->
         <div v-else-if="tasks.mode === 'board'" class="tk-board">
           <div
-            v-for="col in [
-              { key: 'todo', label: '未开始' },
-              { key: 'doing', label: '进行中' },
-              { key: 'done', label: '已完成' }
-            ]"
+            v-for="col in boardColumns"
             :key="col.key"
             class="tk-col"
             :class="{ dragover: boardOver === col.key }"
             @dragover.prevent="boardOver = col.key"
             @dragleave="boardOver = null"
-            @drop="onBoardDrop($event, col.key as TaskStatus)"
+            @drop="onBoardDrop($event, col.key)"
           >
             <div class="tk-col-h">
-              {{ col.label }}<span class="n">{{ boardItems.filter((i) => i.task.status === col.key).length }}</span>
+              {{ col.label }}<span class="n">{{ col.items.length }}<template v-if="col.total > col.items.length">/{{ col.total }}</template></span>
             </div>
             <div class="tk-col-body">
-              <template v-if="boardItems.filter((i) => i.task.status === col.key).length">
+              <template v-if="col.items.length">
                 <div
-                  v-for="item in boardItems.filter((i) => i.task.status === col.key)"
+                  v-for="item in col.items"
                   :key="item.task.id"
                   class="tk-card"
                   :class="{ dragging: boardDragId === item.task.id }"
@@ -993,6 +1498,13 @@ watch(
                 </div>
               </template>
               <div v-else class="tk-col-empty">拖动卡片到这里</div>
+              <button
+                v-if="col.key === 'done' && col.total > DONE_RECENT_DAYS"
+                class="tk-done-more"
+                @click="showAllDone = !showAllDone"
+              >
+                {{ showAllDone ? `只看最近 ${DONE_RECENT_DAYS} 天` : `显示全部 ${col.total} 条已完成` }}
+              </button>
             </div>
           </div>
         </div>
@@ -1013,7 +1525,7 @@ watch(
               >
                 {{ item.task.title }}
                 <span class="d">
-                  {{ item.list.name }}{{ item.task.priority ? ` · ${T.PRIO_LABEL[item.task.priority]}` : '' }}
+                  {{ item.task.due ? '' : '计划 · ' }}{{ item.list.name }}{{ item.task.priority ? ` · ${T.PRIO_LABEL[item.task.priority]}` : '' }}
                 </span>
               </div>
             </div>
@@ -1043,7 +1555,14 @@ watch(
       </div>
       <div class="tk-d-body">
         <div class="tk-f tk-f-title">
-          <input type="text" :value="detailTask.title" placeholder="任务标题" @input="onTitleInput" />
+          <input
+            type="text"
+            :value="detailTask.title"
+            placeholder="任务标题"
+            @input="onTitleInput"
+            @blur="onTitleBlur"
+            @keydown.enter="($event.target as HTMLInputElement).blur()"
+          />
         </div>
         <div class="tk-f">
           <textarea
@@ -1092,6 +1611,29 @@ watch(
             :model-value="detailTask.scheduled"
             size="sm"
             @update:model-value="updateTask(detailTask.id, { scheduled: $event || null }, true)"
+          />
+        </div>
+        <div class="tk-datehint">
+          开始=最早可做 · 计划=打算做的日子 · 截止=必须完成；「今天」视图会显示截止今天、已逾期、计划今天或开始今天的任务。
+        </div>
+        <div class="tk-f">
+          <label>重复</label>
+          <Select
+            class="tk-repeat-sel"
+            :model-value="detailTask.repeat ?? ''"
+            :options="repeatOptions"
+            data-tip="完成后自动生成下一次；子任务会重置为未完成"
+            @update:model-value="updateTask(detailTask.id, { repeat: ($event || null) as RepeatRule | null }, true)"
+          />
+        </div>
+        <div class="tk-f">
+          <label>前置任务</label>
+          <Select
+            class="tk-block-sel"
+            :model-value="detailTask.blockedBy ?? ''"
+            :options="blockerOptions"
+            data-tip="前置任务完成前，这条任务不能勾选完成"
+            @update:model-value="updateTask(detailTask.id, { blockedBy: $event || null }, true)"
           />
         </div>
         <div class="tk-f">
@@ -1146,6 +1688,24 @@ watch(
             @update:model-value="updateTask(detailTask.id, { goal: $event || null }, true)"
           />
         </div>
+        <div class="tk-f">
+          <label>专注记录</label>
+          <div class="tk-focus-row">
+            <span v-if="detailFocus && detailFocus.count" class="tk-focus-txt">
+              已专注 {{ detailFocus.count }} 个番茄 · {{ detailFocus.minutes }} 分钟
+            </span>
+            <span v-else class="tk-focus-txt muted">还没有专注记录</span>
+            <button class="tk-mini" @click="startFocus(detailTask)">开始专注</button>
+          </div>
+        </div>
+        <button
+          v-if="detailTask.archived"
+          class="tk-mini"
+          style="margin-bottom: 10px; align-self: flex-start"
+          @click="T.setArchived(detailTask.id, false)"
+        >
+          取消归档
+        </button>
         <button class="sbtn danger tk-del-task" @click="deleteSelectedTask">删除任务</button>
       </div>
     </aside>
@@ -1177,7 +1737,7 @@ watch(
       <div class="tk-ctx-sep"></div>
       <div class="tk-ctx-item" @click="ctxAct('manage')">管理全部清单…</div>
       <div class="tk-ctx-sep"></div>
-      <div class="tk-ctx-item danger" @click="ctxAct('dellist')">删除清单（移至回收目录）</div>
+      <div class="tk-ctx-item danger" @click="ctxAct('dellist')">删除清单（移至回收站）</div>
     </template>
     <template v-else>
       <div class="tk-ctx-item" @click="ctxAct('open')">打开详情</div>
@@ -1199,6 +1759,18 @@ watch(
         <div v-if="!listEditId" class="tk-mrow">
           <div class="k">名称</div>
           <div class="v"><input ref="nameInput" v-model="listName" class="input" placeholder="例如 读书清单" /></div>
+        </div>
+        <div v-if="!listEditId" class="tk-mrow">
+          <div class="k">模板</div>
+          <div class="v">
+            <Select
+              class="tk-modal-sel"
+              :model-value="listTemplate"
+              :options="templateOptions"
+              @update:model-value="onTemplatePick"
+            />
+            <div class="tk-mhint">选模板会在新清单里预置一组示例任务（考试周计划 / 每日习惯 / 章节刷题），之后可随意改删。</div>
+          </div>
         </div>
         <div class="tk-mrow">
           <div class="k">分组</div>
@@ -1316,6 +1888,134 @@ watch(
       </div>
       <div class="tk-modal-foot">
         <button class="sbtn dark" @click="manageModal = false">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 每日提醒设置 -->
+  <div v-if="reminderModal" class="tk-modal" @click.self="reminderModal = false">
+    <div class="tk-modal-box" style="width: 420px">
+      <div class="tk-modal-head">
+        <h3>每日清单提醒</h3>
+        <button class="mx" @click="reminderModal = false">✕</button>
+      </div>
+      <div class="tk-modal-body">
+        <div class="tk-mrow">
+          <div class="k">开关</div>
+          <div class="v">
+            <button
+              class="tk-switch"
+              :class="{ on: reminderEnabled }"
+              type="button"
+              :aria-pressed="reminderEnabled"
+              @click="reminderEnabled = !reminderEnabled"
+            >
+              <span class="dot"></span>{{ reminderEnabled ? '已开启' : '已关闭' }}
+            </button>
+          </div>
+        </div>
+        <div class="tk-mrow">
+          <div class="k">提醒时间</div>
+          <div class="v">
+            <Select
+              class="tk-modal-sel"
+              :model-value="reminderTime"
+              :options="reminderTimeOptions"
+              :disabled="!reminderEnabled"
+              @update:model-value="reminderTime = $event"
+            />
+            <div class="tk-mhint">
+              每天到点发一条系统通知，汇总「今日待办 / 已逾期」和最近 3 条任务；当天没有待办也没有逾期就不打扰。应用收进托盘时也能收到。
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="tk-modal-foot">
+        <button class="sbtn" @click="reminderModal = false">取消</button>
+        <button class="sbtn dark" @click="saveReminder">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 统计复盘 -->
+  <div v-if="statsModal" class="tk-modal" @click.self="statsModal = false">
+    <div class="tk-modal-box" style="width: 620px">
+      <div class="tk-modal-head">
+        <h3>清单统计</h3>
+        <button class="mx" @click="statsModal = false">✕</button>
+      </div>
+      <div class="tk-modal-body">
+        <div class="tk-stats-cards">
+          <div class="tk-stats-card"><div class="n">{{ stats.active }}</div><div class="l">未完成</div></div>
+          <div class="tk-stats-card"><div class="n">{{ stats.done }}</div><div class="l">已完成</div></div>
+          <div class="tk-stats-card"><div class="n">{{ stats.doneRate }}%</div><div class="l">完成率</div></div>
+          <div class="tk-stats-card"><div class="n">{{ stats.overdue }}</div><div class="l">已逾期</div></div>
+        </div>
+
+        <div class="tk-stats-sec">
+          <h4>近 14 天完成趋势</h4>
+          <div class="tk-trend">
+            <div v-for="d in stats.days" :key="d.key" class="tk-trend-col" :data-tip="`${d.key}：完成 ${d.count} 项`">
+              <div class="tk-trend-track">
+                <div class="tk-trend-bar" :style="{ height: `${d.count ? Math.max(4, (d.count / stats.maxDay) * 64) : 2}px` }"></div>
+              </div>
+              <span>{{ d.label.slice(3) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="tk-stats-sec">
+          <h4>各清单完成率</h4>
+          <div v-if="stats.lists.length" class="tk-liststats">
+            <div v-for="l in stats.lists" :key="l.id" class="tk-liststat-row">
+              <span class="tk-liststat-name">{{ l.name }}</span>
+              <div class="tk-liststat-bar"><i :style="{ width: `${l.rate}%` }"></i></div>
+              <span class="tk-liststat-num">{{ l.done }}/{{ l.total }} · {{ l.rate }}%</span>
+            </div>
+          </div>
+          <div v-else class="tk-mhint">还没有任务。</div>
+        </div>
+
+        <div class="tk-stats-sec">
+          <h4>预估 vs 专注</h4>
+          <div class="tk-est">
+            <span>任务预估合计 <b>{{ fmtMinutes(stats.estimateMin) }}</b></span>
+            <span>已记录专注 <b>{{ fmtMinutes(stats.focusMin) }}</b>（{{ stats.focusCount }} 个番茄，仅统计绑定任务的专注）</span>
+          </div>
+        </div>
+      </div>
+      <div class="tk-modal-foot">
+        <button class="sbtn" @click="exportIcs('30d')">导出近 30 天日历 (.ics)</button>
+        <button class="sbtn" @click="exportIcs('all')">导出全部日历 (.ics)</button>
+        <button class="sbtn dark" @click="statsModal = false">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 回收站 -->
+  <div v-if="trashModal" class="tk-modal" @click.self="trashModal = false">
+    <div class="tk-modal-box" style="width: 520px">
+      <div class="tk-modal-head">
+        <h3>回收站</h3>
+        <button class="mx" @click="trashModal = false">✕</button>
+      </div>
+      <div class="tk-modal-body">
+        <div class="tk-mhint" style="margin: 0 0 8px">
+          删除的清单与任务会留在这里，可随时恢复；最多保留最近 200 条。
+        </div>
+        <div class="tk-trash-list">
+          <div v-if="!tasks.trash.length" class="tk-mgr-empty">回收站是空的。</div>
+          <div v-for="entry in tasks.trash" :key="entry.id" class="tk-trash-row">
+            <span class="tk-trash-kind">{{ entry.kind === 'list' ? '清单' : '任务' }}</span>
+            <span class="tk-trash-name">{{ entry.label }}</span>
+            <span class="tk-trash-sub">{{ entry.kind === 'task' ? `${entry.listName} · ` : '' }}{{ trashTime(entry.deletedAt) }}</span>
+            <button class="sbtn" @click="restoreTrashEntry(entry)">恢复</button>
+          </div>
+        </div>
+      </div>
+      <div class="tk-modal-foot">
+        <button v-if="tasks.trash.length" class="sbtn" @click="clearTrash">清空回收站</button>
+        <button class="sbtn dark" @click="trashModal = false">关闭</button>
       </div>
     </div>
   </div>

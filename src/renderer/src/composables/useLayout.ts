@@ -54,7 +54,8 @@ export async function loadLayout(): Promise<void> {
     saved?.noteOutlineWidth ?? LAYOUT_DEFAULTS.noteOutlineWidth,
     viewport
   )
-  layout.sidebarCollapsed = saved?.sidebarCollapsed ?? false
+  // 「侧栏默认展开」关闭时每次启动都收起；开启时沿用上次的收起状态（默认展开）
+  layout.sidebarCollapsed = saved?.sidebarDefaultExpanded === false ? true : (saved?.sidebarCollapsed ?? false)
 }
 
 /**

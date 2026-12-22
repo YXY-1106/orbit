@@ -9,6 +9,7 @@ import { readVisits, recordVisit } from '../core/meta/visits'
 import { getSessionRoot, hasSessionRoot } from './session'
 import { rememberWrite } from './writeTrack'
 import { resolveAssetRel } from './assets'
+import { readWorkspaceConfig } from '../core/workspace/config'
 import type {
   NoteDoc,
   NoteHistoryDoc,
@@ -362,6 +363,32 @@ async function trashNote(rel: string): Promise<NoteMutationResult> {
   return { ok: true }
 }
 
+/** 从回收文件名前缀解析删除时间（老条目），解析失败回落到文件 mtime */
+function trashDeletedAt(name: string, mtimeMs: number): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})/.exec(name)
+  if (m) {
+    const t = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.${m[7]}Z`)
+    if (Number.isFinite(t)) return t
+  }
+  return mtimeMs
+}
+
+/** 清理回收目录中超过保留天数的条目；由工作区打开与配置变更触发 */
+export async function cleanupTrash(root: string, keepDays: number): Promise<void> {
+  const trashDir = join(root, '.orbit', 'trash')
+  const entries = await fs.readdir(trashDir, { withFileTypes: true }).catch(() => null)
+  if (!entries?.length) return
+  const cutoff = Date.now() - Math.max(1, keepDays) * 24 * 60 * 60 * 1000
+  for (const entry of entries) {
+    const abs = join(trashDir, entry.name)
+    const stat = await fs.stat(abs).catch(() => null)
+    if (!stat) continue
+    if (trashDeletedAt(entry.name, stat.mtimeMs) < cutoff) {
+      await fs.rm(abs, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+}
+
 /**
  * 保存粘贴的图片到 assets/，返回相对笔记目录的路径。
  * 参数 noteRel：当前笔记路径（用来算相对引用）；fileName：原始文件名；data：base64。
@@ -374,7 +401,9 @@ async function saveImage(
   try {
     const root = getSessionRoot()
     const noteAbs = relToAbs(noteRel)
-    const assetsDir = join(root, 'assets')
+    // 工作区设置决定图片落在根 assets 还是笔记同目录的 assets
+    const cfg = await readWorkspaceConfig(root)
+    const assetsDir = cfg.imageDir === 'same' ? join(dirname(noteAbs), 'assets') : join(root, 'assets')
     await fs.mkdir(assetsDir, { recursive: true })
 
     const stamp = new Date()

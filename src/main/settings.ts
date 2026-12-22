@@ -43,6 +43,7 @@ function defaults(): AppSettings {
     lastSession: null,
     theme: 'light',
     rememberWindowPos: true,
+    windowBounds: null,
     sidebarDefaultExpanded: true,
     windowOpacity: 85,
     windowLevel: 'alwaysOnTop',
@@ -50,7 +51,24 @@ function defaults(): AppSettings {
     // 0 = 100%；Ctrl+= / Ctrl+- 调整后写回这里，下次启动沿用
     zoomLevel: 0,
     keybindings: { ...DEFAULT_KEYBINDINGS },
+    taskReminder: { enabled: false, time: '09:00' },
   }
+}
+
+/** 清单每日提醒设置：开关 + HH:MM 时间，坏值回落默认 */
+function sanitizeTaskReminder(raw: unknown): { enabled: boolean; time: string } {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const rawTime = typeof r.time === 'string' ? r.time.trim() : ''
+  const m = /^(\d{1,2}):(\d{2})$/.exec(rawTime)
+  let time = '09:00'
+  if (m) {
+    const h = Number(m[1])
+    const min = Number(m[2])
+    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+      time = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`
+    }
+  }
+  return { enabled: r.enabled === true, time }
 }
 
 let cache: AppSettings | null = null
@@ -65,6 +83,7 @@ export function loadSettings(): AppSettings {
     cache = { ...defaults(), ...parsed }
     // 快捷键是明文 JSON，手改坏过就回落默认值，别让设置页拿到脏数据
     cache.keybindings = sanitizeKeybindings(parsed.keybindings)
+    cache.taskReminder = sanitizeTaskReminder(parsed.taskReminder)
   } catch {
     // 文件不存在或内容损坏都回落到默认值，不阻断启动
     cache = defaults()
@@ -77,6 +96,7 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
   const next = { ...loadSettings(), ...patch }
   // 渲染层已校验过，这里再兜一层：IPC 参数被改坏也不会写进设置文件
   if (patch.keybindings) next.keybindings = sanitizeKeybindings(patch.keybindings)
+  if (patch.taskReminder) next.taskReminder = sanitizeTaskReminder(patch.taskReminder)
   cache = next
   await atomicWriteFile(settingsPath(), JSON.stringify(next, null, 2) + '\n')
   return next

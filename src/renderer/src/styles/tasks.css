@@ -95,7 +95,7 @@
 .tk-li{
   position:relative;
   display:flex;align-items:center;gap:8px;
-  height:32px;padding:0 26px 0 22px;border-radius:6px;
+  height:calc(var(--ui-list-row) - 10px);padding:0 26px 0 22px;border-radius:6px;
   font-size:13px;color:var(--ink-2);cursor:pointer;
   transition:background .12s,color .12s;
   user-select:none;
@@ -288,7 +288,7 @@
 
 .tk-row{
   display:flex;align-items:flex-start;gap:10px;
-  padding:10px 10px 10px 8px;
+  padding:var(--ui-row-pad-y) 10px var(--ui-row-pad-y) 8px;
   border-radius:var(--radius-sm);
   cursor:pointer;
   border-bottom:1px solid var(--line-soft);
@@ -557,3 +557,153 @@ body.tk-resizing{cursor:col-resize;user-select:none;}
   .tk-detail{width:340px;}
 }
 
+
+/* ---------- 清单：安全保护 / 回收站 / 专注记录（2026-12-18） ---------- */
+.tk-banner{
+  display:flex;align-items:center;gap:12px;
+  padding:10px 16px;border-bottom:1px solid var(--line-soft);
+  background:var(--hover);color:var(--ink-2);
+  font-size:12px;line-height:1.6;
+}
+.tk-banner.danger{
+  background:rgba(190,60,50,.07);
+  border-bottom-color:rgba(190,60,50,.22);
+  color:var(--ink);
+}
+.tk-banner-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;}
+.tk-banner-txt b{font-weight:600;}
+.tk-banner .sbtn{flex-shrink:0;}
+
+.tk-addbar-off{padding:10px 16px;}
+.tk-addbar-hint{font-size:11.5px;color:var(--ink-4);}
+.tk-add .hint.preview{
+  color:var(--ink-2);
+  font-family:var(--font-sans);
+  font-size:11px;
+  overflow:hidden;text-overflow:ellipsis;
+}
+
+.tk-done-more{
+  margin:8px auto 2px;display:block;
+  border:1px dashed var(--line);border-radius:6px;
+  background:transparent;color:var(--ink-3);
+  font-family:var(--font-sans);font-size:11.5px;cursor:pointer;
+  padding:5px 10px;transition:all .15s;
+}
+.tk-done-more:hover{border-color:var(--ink-3);color:var(--ink);background:var(--hover);}
+
+.tk-datehint{
+  margin:-4px 0 2px;
+  font-size:11px;line-height:1.6;color:var(--ink-4);
+}
+.tk-focus-row{display:flex;align-items:center;gap:10px;justify-content:space-between;}
+.tk-focus-txt{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums;}
+.tk-focus-txt.muted{color:var(--ink-4);}
+
+.tk-trash-list{max-height:46vh;overflow:auto;margin:0 -6px;padding:0 6px;}
+.tk-trash-list::-webkit-scrollbar{width:8px;}
+.tk-trash-list::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px;border:2px solid var(--paper);}
+.tk-trash-row{
+  display:flex;align-items:center;gap:10px;
+  padding:9px 4px;border-bottom:1px solid var(--line-soft);
+}
+.tk-trash-row:last-child{border-bottom:none;}
+.tk-trash-kind{
+  flex-shrink:0;font-size:10.5px;padding:1px 6px;border-radius:4px;
+  border:1px solid var(--line);color:var(--ink-3);
+}
+.tk-trash-name{flex:1;min-width:0;font-size:12.5px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tk-trash-sub{flex-shrink:0;font-size:11px;color:var(--ink-4);font-variant-numeric:tabular-nums;}
+
+/* ---------- 目标详情 · 关联任务（复用 .recent 行样式） ---------- */
+.gt-count{font-variant-numeric:tabular-nums;}
+.gt-list .gt-row{display:flex;align-items:center;gap:8px;}
+.gt-cb{
+  flex-shrink:0;width:14px;height:14px;border-radius:4px;
+  border:1.5px solid var(--ink-4);background:transparent;padding:0;cursor:pointer;
+  transition:all .15s;
+}
+.gt-cb:hover{border-color:var(--ink-2);}
+.gt-cb.half{background:linear-gradient(90deg,var(--ink) 50%,transparent 50%);border-color:var(--ink);}
+.gt-cb.on{background:var(--ink);border-color:var(--ink);}
+.gt-list .title.done{text-decoration:line-through;color:var(--ink-4);}
+.gt-list .title{cursor:pointer;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.gt-list .go{cursor:pointer;}
+.gt-meta{flex-shrink:0;font-variant-numeric:tabular-nums;}
+.gt-add{display:flex;gap:8px;margin-top:10px;}
+.gt-add input{
+  flex:1;min-width:0;height:30px;padding:0 10px;
+  border:1px solid var(--line);border-radius:6px;background:var(--paper);
+  font-family:var(--font-sans);font-size:12px;color:var(--ink);outline:none;
+}
+.gt-add input:focus{border-color:var(--ink-3);}
+.gt-add .cal-btn{flex-shrink:0;}
+
+/* ---------- 清单：多选 / 待安排 / 提醒 / 统计（2026-12-18 第二批） ---------- */
+.tk-tool{
+  height:28px;padding:0 8px;flex-shrink:0;
+  border:1px solid var(--line);border-radius:6px;
+  background:transparent;color:var(--ink-3);
+  font-family:var(--font-sans);font-size:11.5px;cursor:pointer;
+  transition:all .15s;
+}
+.tk-tool:hover{border-color:var(--ink-3);color:var(--ink);background:var(--hover);}
+
+.tk-batch{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  padding:9px 16px;border-bottom:1px solid var(--line-soft);
+  background:var(--hover);
+}
+.tk-batch-n{font-size:12px;color:var(--ink-2);margin-right:4px;font-variant-numeric:tabular-nums;}
+.tk-batch .tk-fbtn.danger{color:#be3c32;}
+.tk-batch .tk-fbtn.danger:hover{border-color:#be3c32;}
+.tk-batch-move{width:128px;flex-shrink:0;}
+
+.tk-sel{
+  flex-shrink:0;width:15px;height:15px;margin-right:2px;
+  border:1px solid var(--line);border-radius:4px;background:transparent;
+  color:var(--paper);font-size:10px;line-height:1;padding:0;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+  transition:all .15s;opacity:.55;
+}
+.tk-row:hover .tk-sel,.tk-sel.on{opacity:1;}
+.tk-sel:hover{border-color:var(--ink-3);}
+.tk-sel.on{background:var(--ink);border-color:var(--ink);}
+
+.tk-plan{margin-top:26px;border-top:1px dashed var(--line);padding-top:14px;}
+.tk-plan-h{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);font-weight:600;margin-bottom:6px;}
+.tk-plan-h .n{font-weight:400;color:var(--ink-4);font-variant-numeric:tabular-nums;}
+.tk-plan-tip{font-weight:400;font-size:11px;color:var(--ink-4);margin-left:4px;}
+.tk-plan-row{display:flex;align-items:center;gap:8px;padding:6px 2px;border-bottom:1px solid var(--line-soft);}
+.tk-plan-row:last-child{border-bottom:none;}
+.tk-plan-title{flex:1;min-width:0;font-size:12.5px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;}
+.tk-plan-list{flex-shrink:0;font-size:11px;color:var(--ink-4);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+.tk-switch{
+  display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;
+  border:1px solid var(--line);border-radius:6px;background:transparent;
+  font-family:var(--font-sans);font-size:12px;color:var(--ink-3);cursor:pointer;
+}
+.tk-switch .dot{width:8px;height:8px;border-radius:50%;background:var(--line);}
+.tk-switch.on{border-color:var(--ink);color:var(--ink);}
+.tk-switch.on .dot{background:var(--ink);}
+
+.tk-stats-cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;}
+.tk-stats-card{border:1px solid var(--line-soft);border-radius:8px;padding:12px 14px;background:var(--paper);}
+.tk-stats-card .n{font-family:var(--font-mono);font-size:22px;color:var(--ink);line-height:1.1;font-variant-numeric:tabular-nums;}
+.tk-stats-card .l{font-size:11.5px;color:var(--ink-3);margin-top:4px;}
+.tk-stats-sec{margin-top:18px;}
+.tk-stats-sec h4{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--ink-2);}
+.tk-trend{display:flex;align-items:flex-end;gap:6px;height:96px;padding:6px 2px 0;}
+.tk-trend-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0;}
+.tk-trend-track{height:68px;display:flex;align-items:flex-end;justify-content:center;}
+.tk-trend-bar{width:10px;border-radius:3px 3px 0 0;background:var(--ink);opacity:.82;}
+.tk-trend-col span{font-size:9.5px;color:var(--ink-4);font-variant-numeric:tabular-nums;}
+.tk-liststats{display:flex;flex-direction:column;gap:8px;}
+.tk-liststat-row{display:flex;align-items:center;gap:10px;}
+.tk-liststat-name{width:110px;flex-shrink:0;font-size:12px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tk-liststat-bar{flex:1;height:6px;border-radius:4px;background:var(--line-soft);overflow:hidden;}
+.tk-liststat-bar i{display:block;height:100%;background:var(--ink);border-radius:4px;}
+.tk-liststat-num{width:118px;flex-shrink:0;text-align:right;font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums;}
+.tk-est{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--ink-2);}
+.tk-est b{font-family:var(--font-mono);font-weight:500;color:var(--ink);}

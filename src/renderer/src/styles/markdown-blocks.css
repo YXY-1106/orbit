@@ -38,6 +38,14 @@
   word-break: normal;
 }
 
+/* 代码块透明编辑框必须和下面的高亮层用同一套换行规则，否则关闭换行后
+   输入框仍按 pre-wrap 折行，光标与高亮文字会逐行错位 */
+:root[data-code-wrap='nowrap'] .md-code > .md-code-edit {
+  white-space: pre !important;
+  word-break: normal !important;
+  overflow: hidden !important;
+}
+
 /* 显示行号时：flex 让行号列与代码成为两个并排的块，各自从顶部对齐。
    原先行号是 inline-block、代码是 inline，行号列有 N 行高时代码首行的基线会被
    对齐到整列底部（截图里 function 掉到第 8 行）；flex 从根上消除这种基线干扰。 */

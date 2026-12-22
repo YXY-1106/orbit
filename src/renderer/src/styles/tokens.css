@@ -77,14 +77,18 @@
   --md-content-w: 760px;
   /* 界面密度：工作区设置写到 <html data-density>，列表行高跟着走 */
   --ui-list-row: 42px;
+  /* 列表行纵向内边距：界面密度切换时与 --ui-list-row 同步收紧/放宽 */
+  --ui-row-pad-y: 10px;
 }
 
 html[data-density='compact'] {
   --ui-list-row: 36px;
+  --ui-row-pad-y: 8px;
 }
 
 html[data-density='loose'] {
   --ui-list-row: 48px;
+  --ui-row-pad-y: 12px;
 }
 
 /* 深色主题 */

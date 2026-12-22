@@ -85,6 +85,7 @@ import type {
   WorkspaceConfig,
   WorkspaceDefaultMode,
   WorkspaceDensity,
+  WorkspaceImageDir,
   WorkspaceMonofont
 } from '../../../shared/types'
 import Select from '../components/Select.vue'
@@ -103,11 +104,13 @@ const settings = ref<AppSettings>({
   lastSession: null,
   theme: 'light',
   rememberWindowPos: true,
+  windowBounds: null,
   sidebarDefaultExpanded: true,
   windowOpacity: 85,
   windowLevel: 'alwaysOnTop',
   autoLaunch: false,
   zoomLevel: 0,
+  taskReminder: { enabled: false, time: '09:00' },
   keybindings: { ...DEFAULT_KEYBINDINGS },
 })
 
@@ -167,13 +170,18 @@ async function refreshAutoLaunchState(): Promise<void> {
  * 不让界面显示「开」但系统里其实没生效。
  */
 async function toggleAutoLaunch(): Promise<void> {
-  const next = !settings.value.autoLaunch
+  // 已支持的系统上以系统启动项的真实状态为准，避免系统里被手动关掉后界面还显示「开」
+  const current = autoLaunchState.value.supported
+    ? autoLaunchState.value.enabled
+    : settings.value.autoLaunch
+  const next = !current
   try {
     await save({ autoLaunch: next })
     await refreshAutoLaunchState()
   } catch (err) {
     console.warn('设置开机自启失败', err)
     showToast('设置开机自启失败，请检查系统权限')
+    await refreshAutoLaunchState()
   }
 }
 
@@ -241,12 +249,6 @@ async function pickDefaultDir() {
    ------------------------------------------------------------------ */
 const hasWorkspace = computed(() => !!workspace.root)
 
-/** 文件与数据面板仍是占位，和上面两项工作区设置分开，别混在一起 */
-const fileSelects = ref({
-  imageDir: 'assets',
-  recycleKeepDays: 30,
-})
-
 const NUMBER_RANGES = {
   bodyFontSize: { min: 12, max: 20, step: 1 },
   lineHeight: { min: 1.2, max: 2.4, step: 0.1 },
@@ -313,6 +315,16 @@ async function setCodeDefaultLang(value: string): Promise<void> {
 /** 附件打开方式：与笔记里确认框的「记住这次选择」共用同一份配置 */
 async function setAttachmentOpenMode(value: string): Promise<void> {
   await changeConfig({ attachmentOpenMode: value as WorkspaceAttachmentOpenMode })
+}
+
+async function setImageDir(value: string): Promise<void> {
+  await changeConfig({ imageDir: value as WorkspaceImageDir })
+}
+
+async function changeRecycleKeepDays(delta: number): Promise<void> {
+  const next = Math.min(365, Math.max(1, workspace.config.recycleKeepDays + delta))
+  if (next === workspace.config.recycleKeepDays) return
+  await changeConfig({ recycleKeepDays: next })
 }
 
 /* ------------------------------------------------------------------
@@ -466,7 +478,8 @@ function openDevTools(): void {
 
 
 <template>
-  <!-- 设置弹窗：左侧按类型导航，右侧只显示当前面板 -->
+  <!-- 设置弹窗：左侧按类型导航，右侧只显示当前面板；遮罩挂到 body，铺满整个窗口 -->
+  <Teleport to="body">
   <div class="settings-overlay" @click.self="closeSettings">
     <div class="settings-panel">
       <aside class="settings-side">
@@ -516,6 +529,17 @@ function openDevTools(): void {
             ]"
             @update:model-value="save({ startupPage: $event as 'restore'|'dash'|'note' })"
           />
+        </div>
+      </div>
+
+      <div class="srow">
+        <div class="sk">开机自动启动<div class="sd">{{ autoLaunchState.tip || '登录系统后自动启动 Orbit' }}</div></div>
+        <div class="sv">
+          <div
+            class="toggle"
+            :class="{ on: autoLaunchState.supported ? autoLaunchState.enabled : settings.autoLaunch }"
+            @click="toggleAutoLaunch"
+          ></div>
         </div>
       </div>
 
@@ -682,14 +706,6 @@ function openDevTools(): void {
             ]"
             @update:model-value="save({ windowLevel: $event as 'alwaysOnTop'|'normal' })"
           />
-        </div>
-      </div>
-
-      <div class="srow">
-        <div class="sk">开机自动启动<div class="sd">{{ autoLaunchState.tip }}</div></div>
-        <div class="sv">
-          <div class="toggle" :class="{ on: settings.autoLaunch }"
-            @click="toggleAutoLaunch"></div>
         </div>
       </div>
 
@@ -960,7 +976,7 @@ function openDevTools(): void {
       <h2>文件与数据</h2>
 
       <div class="srow">
-        <div class="sk">附件打开方式<div class="sd">点击 PDF、图片等附件时如何打开；笔记（.md）始终在应用内编辑，不受此项影响</div></div>
+        <div class="sk">附件打开方式<div class="sd">点击 PDF 等附件时如何打开；笔记（.md）与图片始终在应用内打开，不受此项影响</div></div>
         <div class="sv">
           <Select
             :model-value="workspace.config.attachmentOpenMode"
@@ -979,20 +995,30 @@ function openDevTools(): void {
         <div class="sk">图片存放<div class="sd">粘贴图片的默认目录</div></div>
         <div class="sv">
           <Select
-            v-model="fileSelects.imageDir"
+            :model-value="workspace.config.imageDir"
+            :disabled="!hasWorkspace"
             :options="[
               { value: 'assets', label: '工作区 / assets' },
               { value: 'same',   label: '笔记同目录 / assets' },
             ]"
+            @update:model-value="setImageDir"
           />
         </div>
       </div>
 
       <div class="srow">
-        <div class="sk">回收目录保留<div class="sd">删除的文件先放这里，到期清理</div></div>
+        <div class="sk">回收目录保留<div class="sd">删除的文件先放这里，到期自动清理</div></div>
         <div class="sv">
-          <div class="stepper">
-            <button>−</button><span class="val">{{ fileSelects.recycleKeepDays }}</span><button>+</button>
+          <div class="stepper" :class="{ disabled: !hasWorkspace }">
+            <button
+              :disabled="!hasWorkspace || workspace.config.recycleKeepDays <= 1"
+              @click="changeRecycleKeepDays(-1)"
+            >−</button>
+            <span class="val">{{ workspace.config.recycleKeepDays }}</span>
+            <button
+              :disabled="!hasWorkspace || workspace.config.recycleKeepDays >= 365"
+              @click="changeRecycleKeepDays(1)"
+            >+</button>
           </div>
           <span style="font-size: 12px; color: var(--ink-3)">天</span>
         </div>
@@ -1023,6 +1049,7 @@ function openDevTools(): void {
       </div>
     </div>
   </div>
+  </Teleport>
 
   <!-- 轻量提示：挂在 .app 上，避免被设置页滚动容器裁切 -->
   <Teleport to=".app">
@@ -1031,9 +1058,9 @@ function openDevTools(): void {
 </template>
 
 <style scoped>
-/* 设置弹窗：结构与 ui.html 一致，遮罩只覆盖应用卡片 */
+/* 设置弹窗：结构与 ui.html 一致，遮罩铺满整个窗口，不跟随应用卡片圆角裁切 */
 .settings-overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 250;
   display: flex;

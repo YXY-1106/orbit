@@ -27,7 +27,9 @@ import type {
   SearchHit,
   RecentWorkspace,
   SessionSnapshot,
+  TaskTrashEntry,
   TasksFile,
+  TasksLoadResult,
   WorkspaceConfig,
   WorkspaceStartup,
   WorkspaceState
@@ -62,7 +64,9 @@ export type {
   RecentWorkspace,
   SearchHit,
   SessionSnapshot,
+  TaskTrashEntry,
   TasksFile,
+  TasksLoadResult,
   WorkspaceConfig,
   WorkspaceState,
   WorkspaceStartup
@@ -401,13 +405,43 @@ const api = {
 
   /** 清单（v3.0）：工作区 meta/tasks.json，整份读写 */
   tasks: {
-    load: (): Promise<TasksFile | null> => ipcRenderer.invoke('tasks:load'),
+    load: (): Promise<TasksLoadResult | null> => ipcRenderer.invoke('tasks:load'),
     save: (file: unknown): Promise<TasksFile> => ipcRenderer.invoke('tasks:save', file),
     notify: (file?: unknown): Promise<void> => ipcRenderer.invoke('tasks:notify', file),
     onChanged: (cb: (file: TasksFile) => void): (() => void) => {
       const handler = (_e: unknown, file: TasksFile) => cb(file)
       ipcRenderer.on('tasks:changed', handler)
       return () => ipcRenderer.removeListener('tasks:changed', handler)
+    },
+    /** 主进程通知切到某个清单视图（点每日提醒通知时触发） */
+    onOpenView: (cb: (view: string) => void): (() => void) => {
+      const handler = (_e: unknown, view: string) => cb(view)
+      ipcRenderer.on('tasks:open-view', handler)
+      return () => ipcRenderer.removeListener('tasks:open-view', handler)
+    },
+    /** 导出带日期的未完成任务为 .ics 日历文件 */
+    exportIcs: (
+      range: '30d' | 'all'
+    ): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }> =>
+      ipcRenderer.invoke('tasks:export-ics', range),
+    /** 回收站：删除的清单 / 任务可在这里找回 */
+    trash: {
+      list: (): Promise<TaskTrashEntry[]> => ipcRenderer.invoke('tasks:trash:list'),
+      add: (entry: TaskTrashEntry): Promise<TaskTrashEntry[]> =>
+        ipcRenderer.invoke('tasks:trash:add', entry),
+      remove: (id: string): Promise<TaskTrashEntry[]> =>
+        ipcRenderer.invoke('tasks:trash:remove', id),
+      clear: (): Promise<void> => ipcRenderer.invoke('tasks:trash:clear')
+    }
+  },
+
+  /** 全局快速收集窗口：回车创建后关闭自己 */
+  quick: {
+    close: (): void => ipcRenderer.send('quick:close'),
+    onFocus: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('quick:focus', handler)
+      return () => ipcRenderer.removeListener('quick:focus', handler)
     }
   },
 

@@ -18,7 +18,7 @@ import type {
 /**
  * 工作区 meta/ 目录下五份 JSON 的读写。
  *
- * 为什么整份读写：目标树、标记字典、倒数日、打卡记录、提醒配置的数据量都很小（几十条），
+ * 为什么整份读写：目标树、标记字典、倒数日、打卡记录、提醒配置的数据量都很小，
  * 一份文件一次原子写最简单，也不会出现"改到一半字段丢了"的情况。
  * 每次读取都做一遍规范化，坏数据不至于让整个模块打不开。
  */
@@ -30,14 +30,23 @@ const COUNTDOWNS_FILE = 'countdowns.json'
 const CHECKINS_FILE = 'checkins.json'
 const REMINDERS_FILE = 'reminders.json'
 
-/** 新工作区第一次打开目标页时使用的默认标记：三档灰阶各一 */
+/** 新工作区第一次打开目标页时使用的默认标记：与 ui.html 草图一致 */
 export const DEFAULT_LABELS: GoalLabel[] = [
-  { id: 'exam-required', name: '必考', tone: 't1' },
-  { id: 'hard', name: '难点', tone: 't2' },
-  { id: 'failed', name: '已挂过', tone: 't3' }
+  { id: 'exam-required', name: '必考', tone: 'red', desc: '考试必出，优先安排' },
+  { id: 'hard', name: '难点', tone: 'amber', desc: '反复卡住的内容' },
+  { id: 'failed', name: '已挂过', tone: 'gray', desc: '需要重考' }
 ]
 
-const TONES: LabelTone[] = ['t1', 't2', 't3']
+const TONES: LabelTone[] = [
+  'red', 'orange', 'amber', 'green', 'teal', 'blue', 'violet', 'pink', 'gray'
+]
+
+/** 旧版灰阶档位 → 新色调；读老工作区的 labels.json 时不丢标记，只是换个颜色 */
+const LEGACY_TONES: Record<string, LabelTone> = {
+  t1: 'red',
+  t2: 'blue',
+  t3: 'gray'
+}
 
 /** meta 目录的绝对路径 */
 function metaDir(root: string): string {
@@ -139,7 +148,7 @@ function normalizeGoals(raw: unknown): GoalsFile {
   return { version: 1, nodes }
 }
 
-/** 标记字典的规范化：id/name 必填，档位不认识时按 t2 处理 */
+/** 标记字典的规范化：id/name 必填；老灰阶档位自动映射到新色调，未知值回落 blue */
 function normalizeLabels(raw: unknown): LabelsFile {
   const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const list = Array.isArray(source.labels) ? source.labels : []
@@ -153,8 +162,12 @@ function normalizeLabels(raw: unknown): LabelsFile {
     const name = typeof l.name === 'string' ? l.name.trim() : ''
     if (!id || !name || seen.has(id)) continue
     seen.add(id)
-    const tone = TONES.includes(l.tone as LabelTone) ? (l.tone as LabelTone) : 't2'
-    labels.push({ id, name, tone })
+    const rawTone = typeof l.tone === 'string' ? l.tone : ''
+    const tone = TONES.includes(rawTone as LabelTone)
+      ? (rawTone as LabelTone)
+      : (LEGACY_TONES[rawTone] ?? 'blue')
+    const desc = typeof l.desc === 'string' ? l.desc.trim() : ''
+    labels.push(desc ? { id, name, tone, desc } : { id, name, tone })
   }
 
   return { version: 1, labels }
@@ -256,7 +269,7 @@ function normalizeReminders(raw: unknown, goalIds: Set<string>): CheckinReminder
 /**
  * 读取一份快照（目标 + 标记 + 倒数日 + 打卡记录 + 提醒配置）。
  * 参数 root：工作区绝对路径。
- * 返回：三份都规范化过的数据；首次使用且文件不存在时给出默认标记。
+ * 返回：五份都规范化过的数据；首次使用且文件不存在时给出默认标记与默认提醒配置。
  */
 export async function readMeta(root: string): Promise<GoalsSnapshot> {
   const [goalsRaw, labelsRaw, countdownsRaw, checkinsRaw, remindersRaw] = await Promise.all([

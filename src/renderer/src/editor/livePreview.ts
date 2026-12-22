@@ -132,7 +132,7 @@ const previewTheme = EditorView.theme({
     color: 'var(--ink)',
     WebkitTextFillColor: 'transparent',
     caretColor: 'var(--ink)',
-    fontFamily: 'var(--font-mono)',
+    fontFamily: 'var(--md-mono)',
     fontSize: 'var(--md-code-size)',
     lineHeight: '1.7',
     whiteSpace: 'pre-wrap',
@@ -439,7 +439,7 @@ const previewTheme = EditorView.theme({
   '.cm-lp-strong': { fontWeight: '600' },
   '.cm-lp-em': { fontStyle: 'italic' },
   '.cm-lp-code': {
-    fontFamily: 'var(--font-mono)',
+    fontFamily: 'var(--md-mono)',
     background: 'var(--line-soft)',
     padding: '1px 4px',
     borderRadius: '3px',
@@ -473,7 +473,7 @@ const previewTheme = EditorView.theme({
     border: '1px solid var(--line)',
     borderRadius: '8px',
     color: 'var(--ink)',
-    fontFamily: 'var(--font-mono)',
+    fontFamily: 'var(--md-mono)',
     fontSize: 'var(--md-code-size)',
     lineHeight: '1.7',
     whiteSpace: 'pre-wrap',
@@ -556,7 +556,7 @@ const previewTheme = EditorView.theme({
   '.cm-lp-inline-html strong, .cm-lp-inline-html b': { fontWeight: '600' },
   '.cm-lp-inline-html em, .cm-lp-inline-html i': { fontStyle: 'italic' },
   '.cm-lp-inline-html code': {
-    fontFamily: 'var(--font-mono)',
+    fontFamily: 'var(--md-mono)',
     background: 'var(--line-soft)',
     padding: '1px 4px',
     borderRadius: '3px',
@@ -621,7 +621,7 @@ const previewTheme = EditorView.theme({
   },
   // 公式
   '.cm-lp-math-block': { display: 'block', padding: '0', overflowX: 'auto', overflowY: 'hidden', cursor: 'pointer' },
-  '.cm-lp-math-error': { color: 'var(--ink-3)', fontFamily: 'var(--font-mono)' },
+  '.cm-lp-math-error': { color: 'var(--ink-3)', fontFamily: 'var(--md-mono)' },
   // 代码块右上角的复制按钮：默认淡出，悬停整块时出现
   '.cm-lp-fm-hidden': { height: '0', lineHeight: '0', fontSize: '0', padding: '0', margin: '0', overflow: 'hidden' },
   '.cm-lp-fm': {
@@ -1191,7 +1191,18 @@ function openCodeEditor(
   area.addEventListener('input', () => {
     renderCodeInto(code, area.value, lang)
     if (codeCheckEl?.isConnected) updateCodeCheck(codeCheckEl, area.value, lang)
+    fitNowrap()
   })
+
+  // 关闭长行换行时让编辑框按内容撑宽，由外层 .md-code 统一横向滚动，
+  // 这样透明输入框和高亮层一起移动，不会出现两层各自滚动导致错位
+  const fitNowrap = (): void => {
+    if (codeBlockOptions.wrap) return
+    area.style.width = ''
+    const width = Math.max(area.clientWidth, area.scrollWidth)
+    area.style.width = `${width}px`
+  }
+  fitNowrap()
 
   area.addEventListener('keydown', (e) => {
     // 输入法正在组字时 Enter / Esc 属于候选词操作，不能当成提交或取消

@@ -41,9 +41,17 @@ import {
   stopCheckinScheduler,
   closeAlertWindow
 } from './checkinReminder'
-import { registerTasksIpc } from './tasks'
+import { registerTasksIpc, setTasksChangedHook } from './tasks'
+import {
+  refreshTaskReminderSchedule,
+  startTaskReminderScheduler,
+  stopTaskReminderScheduler
+} from './taskReminder'
+import { registerQuickCapture } from './quickCapture'
 import { registerPomodoroIpc } from './pomodoro'
-import { createTray, destroyTray, hasTray } from './tray'
+import { createTray, destroyTray, hasTray, updateTraySummary } from './tray'
+import { readTasksSafe } from '../core/meta/tasks'
+import { getSessionRoot, hasSessionRoot } from './session'
 import { currentZoom, initZoom, resetZoom, stepZoom } from './zoom'
 import type { OpenFileRequest } from '../shared/types'
 // 本模块顶层注册自定义协议的安全策略，必须在 app ready 之前被 import
@@ -248,9 +256,33 @@ function showMainWindow(): void {
  * 设置里改「关闭窗口时」的当下就要生效：改成最小化到托盘得马上长出图标，
  * 改回退出应用则要顺手收掉，别在任务栏留下一个没有用的图标。
  */
+/** 重算托盘上的待办 / 逾期计数；托盘未启用或没有工作区时保持原样 */
+async function refreshTraySummary(): Promise<void> {
+  if (!hasTray() || !hasSessionRoot()) return
+  try {
+    const res = await readTasksSafe(getSessionRoot())
+    if (res.corrupted) return
+    const today = new Date()
+    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+    let pending = 0
+    let overdue = 0
+    for (const list of res.file.lists) {
+      for (const t of list.tasks) {
+        if (t.status === 'done' || t.archived) continue
+        pending += 1
+        if (t.due && t.due < todayKey) overdue += 1
+      }
+    }
+    updateTraySummary({ pending, overdue })
+  } catch {
+    // 读清单失败不影响托盘本身
+  }
+}
+
 function syncTray(): void {
   if (loadSettings().closeBehavior === 'minimize') {
     createTray(trayActions)
+    void refreshTraySummary()
   } else {
     destroyTray()
   }
@@ -316,11 +348,17 @@ app.whenReady().then(() => {
     console.warn('同步开机自启状态失败', err)
   }
 
+  // 清单数据变化（保存 / 外部修改 / 切换工作区重读）后刷新托盘计数
+  setTasksChangedHook(() => void refreshTraySummary())
   // 根据设置决定是否创建托盘：只有「最小化到托盘」模式才需要图标
   syncTray()
 
   // 打卡提醒常驻主进程：窗口收进托盘后仍能发系统通知
   startCheckinScheduler()
+  // 清单每日提醒（今日待办 / 逾期摘要）
+  startTaskReminderScheduler()
+  // 全局快速收集：Ctrl+Shift+Space 弹出小输入框，回车直接进收集箱
+  registerQuickCapture()
 
   app.on('activate', () => {
     showMainWindow()
@@ -379,11 +417,40 @@ function registerDevToolsShortcut(): void {
  * 关闭行为读的是设置里的 closeBehavior：默认「退出应用」，
  * 只有用户主动选了「最小化到托盘」才把窗口藏进托盘。
  */
+/** 校验上次保存的窗口位置是否仍在某个显示器可见范围内，越界就回落到默认居中 */
+function usableWindowBounds(): { x: number; y: number; width: number; height: number } | null {
+  const s = loadSettings()
+  if (!s.rememberWindowPos || !s.windowBounds) return null
+  const b = s.windowBounds
+  if (![b.x, b.y, b.width, b.height].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    return null
+  }
+  const visible = screen.getAllDisplays().some((d) => {
+    const a = d.workArea
+    return b.x < a.x + a.width && b.x + b.width > a.x && b.y < a.y + a.height && b.y + b.height > a.y
+  })
+  if (!visible) return null
+  return { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) }
+}
+
+function rememberWindowBounds(w: BrowserWindow): void {
+  if (w.isDestroyed() || w.isMinimized() || w.isFullScreen()) return
+  if (!loadSettings().rememberWindowPos) return
+  const b = w.getNormalBounds()
+  try {
+    saveSettingsSync({ windowBounds: b })
+  } catch (err) {
+    console.warn('保存窗口位置失败', err)
+  }
+}
+
 function createWindow(): BrowserWindow {
-  const w = createMainWindow()
+  const w = createMainWindow(usableWindowBounds())
   calibrateSizeOffset(w)
 
   w.on('close', (e) => {
+    // 无论这次关闭是退出还是收进托盘，都先记下窗口位置
+    rememberWindowBounds(w)
     if (isQuitting) return
 
     const { closeBehavior } = loadSettings()
@@ -419,6 +486,7 @@ app.on('before-quit', () => {
   destroyTipWindow()
   destroyTray()
   stopCheckinScheduler()
+  stopTaskReminderScheduler()
   closeAlertWindow()
   globalShortcut.unregisterAll()
 })
@@ -581,7 +649,12 @@ function registerIpc() {
     const next = await saveSettings(patch)
     // 「关闭窗口时」可能刚被改成 / 改离最小化到托盘，托盘图标要立刻跟着长出来或收掉
     if (patch && 'closeBehavior' in patch) syncTray()
-    if (win) win.webContents.send('settings:changed', next)
+    // 清单提醒开关 / 时间改动后立即重算
+    if (patch && 'taskReminder' in patch) refreshTaskReminderSchedule()
+    // 所有窗口（含拖出的独立笔记窗口）都要立刻拿到新设置：主题、快捷键等改完即生效
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send('settings:changed', next)
+    }
     return next
   })
 

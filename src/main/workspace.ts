@@ -16,7 +16,9 @@ import {
   updateSearchDocument
 } from './search'
 import { setSessionRoot } from './session'
+import { cleanupTrash } from './notes'
 import { isSelfWrite } from './writeTrack'
+import { notifyExternalTasksChange } from './tasks'
 import type {
   ExternalNoteChange,
   OpenFileRequest,
@@ -46,6 +48,19 @@ export function setStartupFileHook(
 
 /** 上一次广播的目录树（JSON），用来避免每次保存都重发一遍树 */
 let lastTreeJson = ''
+
+/** 回收目录定时清理：打开工作区时先跑一次，之后每 6 小时按保留天数清理 */
+let trashCleanupTimer: ReturnType<typeof setInterval> | null = null
+function scheduleTrashCleanup(root: string): void {
+  if (trashCleanupTimer) clearInterval(trashCleanupTimer)
+  const run = (): void => {
+    void readWorkspaceConfig(root)
+      .then((cfg) => cleanupTrash(root, cfg.recycleKeepDays))
+      .catch(() => {})
+  }
+  run()
+  trashCleanupTimer = setInterval(run, 6 * 60 * 60 * 1000)
+}
 
 /** 文件监听与去抖 */
 let watcher: FSWatcher | null = null
@@ -155,6 +170,13 @@ async function handleWatchBatch(root: string, relPaths: string[]): Promise<void>
       if (/\.md$/i.test(rel)) removeSearchDocument(rel)
       continue
     }
+    // 清单数据：外部编辑器 / AI 改过就重读并通知界面刷新（自身写入靠 writeTrack 识别）
+    if (rel === 'meta/tasks.json') {
+      const content = await fs.readFile(abs, 'utf8').catch(() => null)
+      if (content === null || isSelfWrite(abs, content)) continue
+      await notifyExternalTasksChange(root)
+      continue
+    }
     if (!/\.md$/i.test(rel)) continue
 
     const content = await fs.readFile(abs, 'utf8').catch(() => null)
@@ -204,6 +226,7 @@ export async function openWorkspace(rootRaw: string, claim: boolean): Promise<Op
   // 笔记模块的路径校验与监听都基于这个根目录
   setSessionRoot(root)
   startWatcher(root)
+  scheduleTrashCleanup(root)
   // 全文索引排到本次 IPC 回复之后：让 saveSettings 和 workspace:open/startup 的回包
   // 先用完事件循环，再开始分片建索引，否则启动那一下仍会被索引的读盘挤慢。
   // 索引重建内部按批 setImmediate 让出，期间搜索/反链由 search:ready 广播驱动刷新。
@@ -407,7 +430,10 @@ export function registerWorkspaceIpc(): void {
 
   ipcMain.handle('workspace:setConfig', async (_e, patch: unknown) => {
     if (!current) return { ...DEFAULT_WORKSPACE_CONFIG }
-    const next = await writeWorkspaceConfig(current.root, (patch ?? {}) as Partial<WorkspaceConfig>)
+    const p = (patch ?? {}) as Partial<WorkspaceConfig>
+    const next = await writeWorkspaceConfig(current.root, p)
+    // 改回收保留天数后立刻按新规则清理一次，不用等下一次定时任务
+    if ('recycleKeepDays' in p) void cleanupTrash(current.root, next.recycleKeepDays)
     sendToAll('workspace:config-changed', next)
     return next
   })

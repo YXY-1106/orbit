@@ -24,6 +24,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'select', relPath: string): void
   (e: 'open', node: WorkspaceNode): void
+  /** Ctrl / Cmd + 单击文件：在新标签打开（当前标签保留） */
+  (e: 'open-new-tab', node: WorkspaceNode): void
   (e: 'toggle', relPath: string): void
   (e: 'contextmenu', node: WorkspaceNode, event: MouseEvent): void
   (e: 'move', sourceRel: string, targetDirRel: string): void
@@ -88,9 +90,10 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-function onClick(node: WorkspaceNode) {
+function onClick(node: WorkspaceNode, e: MouseEvent) {
   emit('select', node.relPath)
   if (node.type === 'dir') emit('toggle', node.relPath)
+  else if (e.ctrlKey || e.metaKey) emit('open-new-tab', node)
   else emit('open', node)
 }
 
@@ -147,7 +150,7 @@ function onDrop(e: DragEvent, node: WorkspaceNode) {
           }"
           tabindex="0"
           draggable="true"
-          @click="onClick(node)"
+          @click="onClick(node, $event)"
           @dblclick="node.type === 'file' && emit('open', node)"
           @contextmenu.prevent="emit('contextmenu', node, $event)"
           @dragstart="onDragStart($event, node)"
@@ -186,6 +189,7 @@ function onDrop(e: DragEvent, node: WorkspaceNode) {
             :force-expand="props.forceExpand"
             @select="(p) => emit('select', p)"
             @open="(n) => emit('open', n)"
+            @open-new-tab="(n) => emit('open-new-tab', n)"
             @toggle="(p) => emit('toggle', p)"
             @contextmenu="(n, e) => emit('contextmenu', n, e)"
             @move="(s, t) => emit('move', s, t)"

@@ -127,10 +127,13 @@ export function cancelPreparedNoteWindow(id: number): void {
   if (win && !win.isDestroyed()) win.close()
 }
 
-export function createMainWindow(): BrowserWindow {
+export function createMainWindow(
+  bounds?: { x: number; y: number; width: number; height: number } | null
+): BrowserWindow {
   const win = new BrowserWindow({
-    width: 1320,
-    height: 840,
+    ...(bounds
+      ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }
+      : { width: 1320, height: 840 }),
     minWidth: 1024,
     minHeight: 640,
     frame: false,

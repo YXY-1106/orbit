@@ -9,6 +9,7 @@ import type {
   WorkspaceConfig,
   WorkspaceDefaultMode,
   WorkspaceDensity,
+  WorkspaceImageDir,
   WorkspaceMonofont
 } from './types'
 
@@ -28,7 +29,9 @@ export const DEFAULT_WORKSPACE_CONFIG: WorkspaceConfig = {
   codeDefaultLang: 'text',
   codeIndentWidth: 2,
   codeWrap: true,
-  attachmentOpenMode: 'ask'
+  attachmentOpenMode: 'ask',
+  imageDir: 'assets',
+  recycleKeepDays: 30
 }
 
 /** 等宽字体档位对应的 CSS 字体栈；设置页选完写到 :root 的 --md-mono */
@@ -57,6 +60,7 @@ const DENSITIES: readonly WorkspaceDensity[] = ['normal', 'compact', 'loose']
 const MONOFONTS: readonly WorkspaceMonofont[] = ['cascadia', 'jetbrains', 'consolas']
 const DEFAULT_MODES: readonly WorkspaceDefaultMode[] = ['edit', 'read']
 const ATTACHMENT_OPEN_MODES: readonly WorkspaceAttachmentOpenMode[] = ['ask', 'internal', 'external']
+const IMAGE_DIRS: readonly WorkspaceImageDir[] = ['assets', 'same']
 const CODE_LANGS: readonly WorkspaceCodeLang[] = [
   'text', 'javascript', 'typescript', 'python', 'json', 'html', 'css', 'bash',
   'markdown', 'java', 'go', 'rust', 'sql', 'yaml', 'cpp', 'csharp'
@@ -86,6 +90,8 @@ export function sanitizeWorkspaceConfig(raw: unknown): WorkspaceConfig {
     codeDefaultLang: oneOf(src.codeDefaultLang, CODE_LANGS, d.codeDefaultLang),
     codeIndentWidth: num(src.codeIndentWidth, d.codeIndentWidth, 1, 8),
     codeWrap: bool(src.codeWrap, d.codeWrap),
-    attachmentOpenMode: oneOf(src.attachmentOpenMode, ATTACHMENT_OPEN_MODES, d.attachmentOpenMode)
+    attachmentOpenMode: oneOf(src.attachmentOpenMode, ATTACHMENT_OPEN_MODES, d.attachmentOpenMode),
+    imageDir: oneOf(src.imageDir, IMAGE_DIRS, d.imageDir),
+    recycleKeepDays: num(src.recycleKeepDays, d.recycleKeepDays, 1, 365)
   }
 }

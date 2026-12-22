@@ -16,13 +16,14 @@ import {
   removeCountdown,
   sortedCountdowns,
   todayISO,
-  updateCountdown
+  updateCountdown,
+  updateGoal
 } from '../stores/goals'
 import type { Countdown } from '../../../shared/types'
 
 /**
  * 倒数日模块（v2.1）：可建多条，可绑定目标。
- * 绑定后日期直接取目标的目标日期，目标改期这里自动跟着变，不用维护两处。
+ * 绑定后日期与目标的目标日期双向同步：任一侧改日期，另一侧跟着变，不用维护两处。
  */
 const emit = defineEmits<{ (e: 'open-workspace'): void }>()
 
@@ -103,8 +104,10 @@ function openEdit(id: string): void {
   editingId.value = id
   // 旧数据里若有超长标题，编辑时先截到上限
   form.title = cd.title.slice(0, TITLE_MAX)
-  form.date = cd.date
+  // 先设目标（会触发下面的 watch 把日期同步成目标日期），再设兜底日期：
+  // 绑定目标时 countdownDate 返回的就是目标日期，两者一致；解绑时保留手填日期。
   form.goalId = cd.goalId ?? ''
+  form.date = countdownDate(cd)
   form.note = cd.note ?? ''
   formError.value = ''
 }
@@ -126,15 +129,25 @@ const boundGoalDate = computed(() => {
 })
 
 /**
- * 日期控件的值：绑定目标时以目标日期为准，和界面上显示的保持一致。
- * 否则控件显示的是目标日期、form.date 里却还是旧值，改目标再切回来会看到过期日期。
+ * 日期控件直接读写 form.date——它始终保存当前要用的日期（绑定目标时初始化为目标日期）。
+ * 用户在这里改了日期，保存时会同步写回绑定的目标，不再让控件只读。
  */
 const dateField = computed({
-  get: () => boundGoalDate.value ?? form.date,
+  get: () => form.date,
   set: (v: string) => {
     form.date = v
   }
 })
+
+/** 换绑目标时，日期框跟着切到新目标的目标日期；解绑则保留当前手填日期 */
+watch(
+  () => form.goalId,
+  (gid) => {
+    if (!gid) return
+    const goal = goals.nodes.find((n) => n.id === gid)
+    if (goal?.exam) form.date = goal.exam
+  }
+)
 
 async function submit(): Promise<void> {
   formError.value = ''
@@ -145,7 +158,17 @@ async function submit(): Promise<void> {
   // 输入框已限制 50 字，这里再截一刀，防止旧数据或粘贴带进超长标题
   form.title = form.title.trim().slice(0, TITLE_MAX)
 
-  const date = boundGoalDate.value || form.date || todayISO()
+  const date = form.date || todayISO()
+
+  // 在这里改了日期：若绑定了目标，把新日期同步写回目标，保证两处一致。
+  // 只在日期确实变化时写，避免无谓地触发目标树保存。
+  if (form.goalId && boundGoalDate.value !== date) {
+    const ok = await updateGoal(form.goalId, { exam: date })
+    if (!ok) {
+      formError.value = goals.error || '同步目标日期失败'
+      return
+    }
+  }
 
   if (editingId.value === 'new') {
     const ok = await addCountdown({
@@ -220,7 +243,7 @@ function cardClass(date: string): string {
     </div>
 
     <p class="cd-note">
-      倒数日可以手填日期，也可以绑定一个目标——绑定后自动取该目标的目标日期，目标改期时这里跟着变，不用维护两处。
+      倒数日可以手填日期，也可以绑定一个目标——绑定后日期与目标的目标日期双向同步，任一侧改期另一侧跟着变，不用维护两处。
     </p>
 
     <div v-if="!workspace.root" class="cd-empty">
@@ -299,7 +322,7 @@ function cardClass(date: string): string {
         <div class="v">
           <Select v-model="form.goalId" :options="bindableGoalOptions" />
           <div class="o-hint">
-            只有填了目标日期的目标可以绑定。绑定后日期以目标为准，目标改期这里自动更新。
+            只有填了目标日期的目标可以绑定。绑定后日期与目标双向同步：这里改日期会写回目标，目标改期这里也会跟着变。
           </div>
         </div>
       </div>
@@ -307,14 +330,9 @@ function cardClass(date: string): string {
       <div class="o-row">
         <div class="k">日期</div>
         <div class="v">
-          <DatePicker
-            v-model="dateField"
-            :readonly="!!form.goalId"
-            :readonly-tip="boundGoalDate ? '日期取自绑定的目标，需改请改目标日期' : ''"
-            placeholder="选择日期"
-          />
+          <DatePicker v-model="dateField" placeholder="选择日期" />
           <div v-if="boundGoalDate" class="o-hint">
-            绑定目标后日期以目标为准，目标改期这里自动更新。当前目标日期：{{ boundGoalDate }}
+            这里改日期会同步更新绑定目标的目标日期，两处始终一致。当前目标日期：{{ boundGoalDate }}
           </div>
         </div>
       </div>
@@ -398,14 +416,14 @@ function cardClass(date: string): string {
 .cd-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(clamp(208px, 16vw, 260px), 1fr));
-  gap: 12px;
+  gap: calc(var(--ui-list-row) * 0.28);
 }
 
 .cd-card {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--paper);
-  padding: 15px 17px 14px;
+  padding: calc(var(--ui-row-pad-y) + 5px) 17px calc(var(--ui-row-pad-y) + 4px);
   display: flex;
   flex-direction: column;
   gap: 9px;

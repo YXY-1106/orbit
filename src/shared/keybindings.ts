@@ -410,7 +410,7 @@ const ACTIONS = {
     scope: 'tasks',
     group: 'tasks',
     name: '搜索任务',
-    desc: '把光标放进左栏的搜索框',
+    desc: '把光标放进任务搜索框',
     defaults: ['Ctrl', 'F']
   },
   'tasks.rename': {
@@ -418,6 +418,27 @@ const ACTIONS = {
     group: 'tasks',
     name: '重命名清单',
     defaults: ['F2']
+  },
+  'tasks.complete': {
+    scope: 'tasks',
+    group: 'tasks',
+    name: '完成 / 取消完成选中任务',
+    desc: '先点选一条任务或打开详情',
+    defaults: ['Space']
+  },
+  'tasks.delete': {
+    scope: 'tasks',
+    group: 'tasks',
+    name: '删除选中任务',
+    desc: '删除后可撤销，也会进回收站',
+    defaults: ['Delete']
+  },
+  'tasks.close-detail': {
+    scope: 'tasks',
+    group: 'tasks',
+    name: '关闭任务详情',
+    desc: '按 Esc 收起右侧详情面板',
+    defaults: ['Esc']
   },
 
   /* ---------------- 目标 ---------------- */
