@@ -47,6 +47,9 @@ let offGoals: (() => void) | null = null
 let offTasks: (() => void) | null = null
 
 onMounted(() => {
+  clockTimer = window.setInterval(() => {
+    now.value = new Date()
+  }, 30_000)
   void loadGoals()
   void loadRecent()
   void T.loadTasks()
@@ -57,6 +60,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (clockTimer !== undefined) window.clearInterval(clockTimer)
   offGoals?.()
   offTasks?.()
 })
@@ -87,9 +91,13 @@ async function loadRecent(): Promise<void> {
    问候与统计
    ------------------------------------------------------------------ */
 
+/** 当前时间：每 30 秒刷新一次，跨时段/跨天时问候语和日期会自动跟着变 */
+const now = ref(new Date())
+let clockTimer: number | undefined
+
 /** 按当前小时给问候语，避免"早上好"出现在晚上 */
 const greeting = computed(() => {
-  const h = new Date().getHours()
+  const h = now.value.getHours()
   if (h < 6) return '夜深了'
   if (h < 11) return '早上好'
   if (h < 14) return '中午好'
@@ -99,7 +107,7 @@ const greeting = computed(() => {
 
 /** 今天的中文日期 + 星期，展示在问候区右侧 */
 const dateText = computed(() => {
-  const d = new Date()
+  const d = now.value
   const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()]
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${week}`
 })
@@ -247,9 +255,7 @@ function dirText(dir: string): string {
   <div class="dash">
     <!-- 问候 -->
     <div class="greet">
-      <h1>
-        {{ greeting }}，<span class="who">杨长老</span>
-      </h1>
+      <h1>{{ greeting }}</h1>
       <div class="meta">
         {{ dateText }}<br />
         <template v-if="workspace.root">{{ workspace.name }} · {{ goalTotal }} 个目标</template>
