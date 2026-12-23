@@ -8,7 +8,7 @@
 
 把笔记、目标、清单、倒数日和番茄钟，收进同一张安静的桌面工作台。
 
-[![Version](https://img.shields.io/badge/version-v1.3.0-0A0F16?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.3.1-0A0F16?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011-0A0F16?style=flat-square)](#常见问题)
 [![Electron](https://img.shields.io/badge/Electron-45-0A0F16?style=flat-square)](https://www.electronjs.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.5-0A0F16?style=flat-square)](https://vuejs.org/)
@@ -246,6 +246,7 @@ src/
 | v1.1.7 | 2026-12-11 | 表格 / 代码块深度交互、快捷键体系 |
 | v1.2.0 | 2026-12-14 | `.md` 文件关联与外部文件打开 |
 | v1.3.0 | 2026-12-22 | 目标打卡与提醒、PDF 自绘阅读器、清单与番茄钟打通 |
+| v1.3.1 | 2026-12-23 | 工作台问候语按时间实时刷新 |
 
 完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -253,7 +254,7 @@ src/
 
 ### 下载安装
 
-前往 [Releases](https://github.com/YXY-1106/orbit/releases) 下载最新安装包（当前 **v1.3.0**，Windows 11）。安装时可自定义目录，并创建桌面与开始菜单快捷方式。
+前往 [Releases](https://github.com/YXY-1106/orbit/releases) 下载最新安装包（当前 **v1.3.1**，Windows 11）。安装时可自定义目录，并创建桌面与开始菜单快捷方式。
 
 ### 从源码运行
 
