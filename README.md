@@ -306,6 +306,6 @@ npm run dist:win   # 打包 Windows 安装包
 
 <div align="center">
 
-MIT License · 由杨长老制作
+MIT License
 
 </div>
