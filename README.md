@@ -8,7 +8,7 @@
 
 把笔记、目标、清单、倒数日和番茄钟，收进同一张安静的桌面工作台。
 
-[![Version](https://img.shields.io/badge/version-v1.3.1-0A0F16?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.4.0-0A0F16?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011-0A0F16?style=flat-square)](#常见问题)
 [![Electron](https://img.shields.io/badge/Electron-45-0A0F16?style=flat-square)](https://www.electronjs.org/)
 [![Vue](https://img.shields.io/badge/Vue-3.5-0A0F16?style=flat-square)](https://vuejs.org/)
@@ -171,6 +171,7 @@ Orbit 是一款运行在 Windows 上的本地桌面应用。它把学习与日�
 - 页面缩放 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`，档位持久化
 - 设置按「应用 / 工作区 / 关于」分成 9 组，覆盖启动行为、快捷键、窗口与小窗、外观与排版、编辑器、代码块、文件与数据等
 - 单实例运行：再次启动或双击文件会交给已打开的窗口处理
+- **在线更新（无需自建服务器）**：基于 GitHub Releases + `electron-updater`，后台静默下载新版本，完成后只在角落弹一次轻提醒；支持跳过指定版本，正常退出应用时自动安装
 
 ## 数据与安全
 
@@ -247,6 +248,7 @@ src/
 | v1.2.0 | 2026-12-14 | `.md` 文件关联与外部文件打开 |
 | v1.3.0 | 2026-12-22 | 目标打卡与提醒、PDF 自绘阅读器、清单与番茄钟打通 |
 | v1.3.1 | 2026-12-23 | 工作台问候语按时间实时刷新 |
+| v1.4.0 | 2026-12-25 | 在线自动更新、清单自然时间提醒与到点轻提醒卡片 |
 
 完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -254,7 +256,7 @@ src/
 
 ### 下载安装
 
-前往 [Releases](https://github.com/YXY-1106/orbit/releases) 下载最新安装包（当前 **v1.3.1**，Windows 11）。安装时可自定义目录，并创建桌面与开始菜单快捷方式。
+前往 [Releases](https://github.com/YXY-1106/orbit/releases) 下载最新安装包（当前 **v1.4.0**，Windows 11）。安装时可自定义目录，并创建桌面与开始菜单快捷方式。
 
 ### 从源码运行
 
@@ -266,8 +268,38 @@ cd orbit
 npm install
 npm run dev        # 开发模式
 npm run build      # 构建
-npm run dist:win   # 打包 Windows 安装包
+npm run dist:win   # 打包 Windows 安装包（同时在 dist/ 生成 latest.yml）
 ```
+
+### 发布新版本（让老用户能在线更新）
+
+Orbit 的「云端」就是本仓库的 **GitHub Releases**，不需要自己的服务器。每个正式 Release 必须同时带上三样文件：`Orbit-Setup-x.y.z.exe`、`.exe.blockmap`、`latest.yml`（`dist/` 打包后都会自动生成，文件名已统一无空格，与 `latest.yml` 一致）。
+
+**方式一：命令行一键发布（推荐）**
+
+需要一个有本仓库写权限的 GitHub Token（`repo` 或 `public_repo` 权限）作为环境变量 `GH_TOKEN`，仅在发布时读取，不会打包进应用。
+
+```powershell
+# 1. 修改 package.json 的 version（如 1.3.2），并在 CHANGELOG.md 写好对应版本条目
+# 2. 提交并打 tag、推送代码
+git add .
+git commit -m "chore: release v1.3.2"
+git tag v1.3.2
+git push origin main --tags
+
+# 3. 设置 token 并构建上传（会创建同名草稿 Release 并自动传齐 3 个文件）
+$env:GH_TOKEN = "ghp_你的token"
+npm run dist:win:publish
+```
+
+到 GitHub Releases 页面给草稿补上更新说明并点击 **Publish release**（公开正式版，不要勾选 Pre-release）。
+
+**方式二：网页手动上传**
+
+1. 跑 `npm run dist:win`，确认 `dist/` 下有 `Orbit-Setup-x.y.z.exe`、`.exe.blockmap`、`latest.yml`
+2. 在 GitHub Releases 发布正式版 `vX.Y.Z`，把这三个文件**全部**拖进 Assets 后点 Publish
+
+> 只上传 `.exe` 会让老版本在检查更新时收到 `latest.yml` 404（Orbit 会提示并给出「前往发布页手动下载」的兜底入口）。一旦发过带 `latest.yml` 的版本，之后的版本都能自动更新；已装 v1.3.1 及更早版本的用户需手动安装一次带在线更新的版本作为起点。
 
 ### 第一次使用
 

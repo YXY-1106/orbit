@@ -43,12 +43,17 @@ import {
 } from './checkinReminder'
 import { registerTasksIpc, setTasksChangedHook } from './tasks'
 import {
+  completeTaskReminder,
+  dismissTaskReminder,
+  getActiveTaskReminders,
   refreshTaskReminderSchedule,
+  snoozeTaskReminder,
   startTaskReminderScheduler,
   stopTaskReminderScheduler
 } from './taskReminder'
 import { registerQuickCapture } from './quickCapture'
 import { registerPomodoroIpc } from './pomodoro'
+import { applyUpdateSettings, initAutoUpdate } from './autoUpdate'
 import { createTray, destroyTray, hasTray, updateTraySummary } from './tray'
 import { readTasksSafe } from '../core/meta/tasks'
 import { getSessionRoot, hasSessionRoot } from './session'
@@ -359,6 +364,8 @@ app.whenReady().then(() => {
   startTaskReminderScheduler()
   // 全局快速收集：Ctrl+Shift+Space 弹出小输入框，回车直接进收集箱
   registerQuickCapture()
+  // 在线更新：打包版延迟 10 秒自动检查，后台下载后只弹一次轻提示
+  initAutoUpdate({ onBeforeQuit: () => { isQuitting = true } })
 
   app.on('activate', () => {
     showMainWindow()
@@ -481,6 +488,8 @@ function createWindow(): BrowserWindow {
   return w
 }
 
+// 「立即重启安装」与「退出时自动安装」最终都会走 app.quit() 触发 before-quit，
+// 这里立起 isQuitting，保证 closeBehavior 不会把关窗拦成最小化到托盘
 app.on('before-quit', () => {
   isQuitting = true
   destroyTipWindow()
@@ -651,6 +660,8 @@ function registerIpc() {
     if (patch && 'closeBehavior' in patch) syncTray()
     // 清单提醒开关 / 时间改动后立即重算
     if (patch && 'taskReminder' in patch) refreshTaskReminderSchedule()
+    // 自动更新开关改动后重排定时器，并同步「退出时自动安装」策略
+    if (patch && 'update' in patch) applyUpdateSettings()
     // 所有窗口（含拖出的独立笔记窗口）都要立刻拿到新设置：主题、快捷键等改完即生效
     for (const w of BrowserWindow.getAllWindows()) {
       if (!w.isDestroyed()) w.webContents.send('settings:changed', next)
@@ -812,5 +823,16 @@ function registerIpc() {
   registerSearchIpc()
   registerGoalsIpc()
   registerTasksIpc()
+  // 逐任务到点提醒卡片上的三个动作：10 分钟后提醒 / 知道了 / 标记完成
+  ipcMain.handle('tasks:reminderState', () => getActiveTaskReminders())
+  ipcMain.on('tasks:snoozeReminder', (_e, payload: unknown, minutes: unknown) => {
+    snoozeTaskReminder(payload, minutes)
+  })
+  ipcMain.on('tasks:dismissReminder', (_e, payload: unknown) => {
+    dismissTaskReminder(payload)
+  })
+  ipcMain.on('tasks:completeReminder', (_e, payload: unknown) => {
+    completeTaskReminder(payload)
+  })
   registerPomodoroIpc()
 }

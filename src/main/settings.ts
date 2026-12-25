@@ -4,7 +4,7 @@ import { join } from 'path'
 import { atomicWriteFile } from '../core/fs/atomicWrite'
 import { DEFAULT_KEYBINDINGS, sanitizeKeybindings } from '../shared/keybindings'
 import { LAYOUT_DEFAULTS } from '../shared/layout'
-import type { AppSettings, SessionSnapshot, SessionTab } from '../shared/types'
+import type { AppSettings, SessionSnapshot, SessionTab, UpdateSettings } from '../shared/types'
 
 export type { AppSettings, CloseBehavior, RecentWorkspace } from '../shared/types'
 
@@ -52,7 +52,18 @@ function defaults(): AppSettings {
     zoomLevel: 0,
     keybindings: { ...DEFAULT_KEYBINDINGS },
     taskReminder: { enabled: false, time: '09:00' },
+    update: { autoCheck: true, skippedVersion: null },
   }
+}
+
+/** 在线更新设置清洗：坏值回落默认，skippedVersion 只接受合法版本字符串 */
+function sanitizeUpdateSettings(raw: unknown): UpdateSettings {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const skipped =
+    typeof r.skippedVersion === 'string' && /^\d+\.\d+\.\d+/.test(r.skippedVersion)
+      ? r.skippedVersion
+      : null
+  return { autoCheck: r.autoCheck !== false, skippedVersion: skipped }
 }
 
 /** 清单每日提醒设置：开关 + HH:MM 时间，坏值回落默认 */
@@ -84,6 +95,7 @@ export function loadSettings(): AppSettings {
     // 快捷键是明文 JSON，手改坏过就回落默认值，别让设置页拿到脏数据
     cache.keybindings = sanitizeKeybindings(parsed.keybindings)
     cache.taskReminder = sanitizeTaskReminder(parsed.taskReminder)
+    cache.update = sanitizeUpdateSettings(parsed.update)
   } catch {
     // 文件不存在或内容损坏都回落到默认值，不阻断启动
     cache = defaults()
@@ -97,6 +109,7 @@ export async function saveSettings(patch: Partial<AppSettings>): Promise<AppSett
   // 渲染层已校验过，这里再兜一层：IPC 参数被改坏也不会写进设置文件
   if (patch.keybindings) next.keybindings = sanitizeKeybindings(patch.keybindings)
   if (patch.taskReminder) next.taskReminder = sanitizeTaskReminder(patch.taskReminder)
+  if (patch.update) next.update = sanitizeUpdateSettings(patch.update)
   cache = next
   await atomicWriteFile(settingsPath(), JSON.stringify(next, null, 2) + '\n')
   return next

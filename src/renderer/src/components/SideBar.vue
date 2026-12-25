@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { hasUpdateBadge, initAppUpdate } from '../composables/useAppUpdate'
+
+initAppUpdate()
+
 interface NavItem {
   key: string
   label: string
@@ -99,6 +103,12 @@ function onItem(item: NavItem) {
             />
           </svg>
           <span>设置</span>
+          <span
+            v-if="hasUpdateBadge"
+            class="upd-dot"
+            :title="`发现新版本，点进设置查看更新`"
+            aria-label="有新版本可更新"
+          ></span>
         </button>
       </div>
     </div>
@@ -274,6 +284,16 @@ function onItem(item: NavItem) {
 .settings-btn svg {
   width: 17px;
   height: 17px;
+  flex-shrink: 0;
+}
+
+/* 新版本提示绿点：不打扰主题配色，仅作状态标记 */
+.upd-dot {
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2f9e5b;
   flex-shrink: 0;
 }
 </style>

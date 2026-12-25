@@ -80,7 +80,8 @@ async function submit(): Promise<void> {
       doneAt: null,
       repeat: null,
       archived: false,
-      blockedBy: null
+      blockedBy: null,
+      remindAt: parsed.remindAt
     }
     list.tasks.push(task)
     await window.orbit.tasks.save(file)
@@ -122,14 +123,14 @@ onUnmounted(() => offFocus?.())
         type="text"
         spellcheck="false"
         autocomplete="off"
-        placeholder="快速收集到「收集箱」… 支持 #标签 !高 @明天 30m"
+        placeholder="快速收集到「收集箱」… 支持 #标签 !高 @明天 30m 半小时后"
         :disabled="busy"
         @keydown.enter.prevent="submit"
         @keydown="onKeydown"
       />
     </div>
     <div class="qc-hint" :class="{ err: !!error }">
-      {{ error || '回车创建 · Esc 取消 · 语法： #标签 !高 @明天 30m' }}
+      {{ error || '回车创建 · Esc 取消 · 语法： #标签 !高 @明天 30m 半小时后' }}
     </div>
   </div>
 </template>

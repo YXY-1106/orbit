@@ -32,7 +32,7 @@ const PANES: SettingsPane[] = [
   { group: '工作区', key: 'data', label: '文件与数据', title: '文件与数据',
     desc: '附件目录、回收目录与全文搜索索引。' },
   { group: '关于', key: 'about', label: '版本与数据', title: '版本与数据',
-    desc: '既不属于应用也不属于某个工作区。' },
+    desc: '应用版本、在线更新与本地数据。' },
 ]
 
 const GROUPS = Array.from(new Set(PANES.map(p => p.group))).map(name => ({
@@ -89,6 +89,20 @@ import type {
   WorkspaceMonofont
 } from '../../../shared/types'
 import Select from '../components/Select.vue'
+import {
+  hasUpdateBadge,
+  initAppUpdate,
+  manualCheckUpdate,
+  openReleasePage,
+  skipUpdateVersion,
+  startUpdateDownload,
+  unskipUpdateVersion,
+  updateSettings,
+  updateState
+} from '../composables/useAppUpdate'
+import { flushSessionSync } from '../composables/useSession'
+import { flushPersist as flushTasksPersist } from '../stores/tasks'
+import { flushPomodoro } from '../stores/pomodoro'
 
 const settings = ref<AppSettings>({
   closeBehavior: 'quit',
@@ -111,6 +125,7 @@ const settings = ref<AppSettings>({
   autoLaunch: false,
   zoomLevel: 0,
   taskReminder: { enabled: false, time: '09:00' },
+  update: { autoCheck: true, skippedVersion: null },
   keybindings: { ...DEFAULT_KEYBINDINGS },
 })
 
@@ -474,6 +489,90 @@ async function rebuildIndex() {
 function openDevTools(): void {
   void window.orbit.app.toggleDevTools()
 }
+
+// ==================== 在线更新 ====================
+initAppUpdate()
+
+const manualChecking = ref(false)
+const installBusy = ref(false)
+
+const checkedTimeText = computed(() => {
+  if (!updateState.checkedAt) return ''
+  const d = new Date(updateState.checkedAt)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+})
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return ''
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/** 设置页里展示的一句话更新状态 */
+const updateStatusText = computed(() => {
+  if (!updateState.supported && updateState.errorCode === 'DEV_MODE') {
+    return '开发模式不支持在线更新，打包安装后可正常使用'
+  }
+  switch (updateState.status) {
+    case 'checking':
+      return '正在连接 GitHub 检查新版本…'
+    case 'downloading':
+      return `正在后台下载 v${updateState.latestVersion ?? ''}（${updateState.percent}%）${formatBytes(updateState.transferred) ? ` · ${formatBytes(updateState.transferred)} / ${formatBytes(updateState.total)}` : ''}`
+    case 'downloaded':
+      return `新版本 v${updateState.latestVersion} 已下载完成，可重启安装或退出时自动安装`
+    case 'available':
+      return updateSettings.skippedVersion === updateState.latestVersion
+        ? `发现新版本 v${updateState.latestVersion}（已设为跳过自动更新）`
+        : `发现新版本 v${updateState.latestVersion}，尚未下载`
+    case 'not-available':
+      return `已是最新版本${checkedTimeText.value ? ` · 上次检查 ${checkedTimeText.value}` : ''}`
+    case 'error':
+      return updateState.error || '检查更新失败，请稍后重试'
+    default:
+      return settings.value.update.autoCheck
+        ? '已开启自动检查：启动后自动检查，新版本在后台静默下载'
+        : '尚未检查过更新'
+  }
+})
+
+function toggleAutoCheckUpdate(): void {
+  void save({ update: { ...settings.value.update, autoCheck: !settings.value.update.autoCheck } })
+}
+
+async function checkUpdateFromSettings(): Promise<void> {
+  if (manualChecking.value) return
+  manualChecking.value = true
+  try {
+    const s = await manualCheckUpdate()
+    if (!s.supported || s.errorCode === 'DEV_MODE') {
+      showToast(s.error || '开发模式不支持在线更新')
+    } else if (s.status === 'not-available') {
+      showToast(`当前已是最新版本 v${s.currentVersion}`)
+    } else if (s.status === 'downloading' || s.status === 'available') {
+      showToast(`发现新版本 v${s.latestVersion}，${s.status === 'downloading' ? '已开始后台下载' : '可点击下载'}`)
+    } else if (s.status === 'downloaded') {
+      showToast(`新版本 v${s.latestVersion} 已下载完成`)
+    } else if (s.status === 'error') {
+      showToast(s.error || '检查更新失败，请稍后重试')
+    }
+  } finally {
+    manualChecking.value = false
+  }
+}
+
+async function restartInstallFromSettings(): Promise<void> {
+  if (installBusy.value) return
+  installBusy.value = true
+  try {
+    flushSessionSync()
+    flushPomodoro()
+    await flushTasksPersist()
+  } catch {
+    // 主进程关窗前还会再触发一次保存
+  }
+  await window.orbit.update.install()
+  window.setTimeout(() => (installBusy.value = false), 3000)
+}
 </script>
 
 
@@ -493,7 +592,7 @@ function openDevTools(): void {
               class="sm-nav"
               :class="{ active: activePane === pane.key }"
               @click="selectPane(pane.key)"
-            >{{ pane.label }}</button>
+            ><span>{{ pane.label }}</span><span v-if="pane.key === 'about' && hasUpdateBadge" class="sm-dot" aria-label="有可用更新"></span></button>
           </template>
         </nav>
         <div class="settings-side-foot">
@@ -1036,7 +1135,67 @@ function openDevTools(): void {
 
     <!-- 版本与数据 -->
     <section v-if="activePane === 'about'" class="settings-pane">
-    <div class="pane-intro">既不属于应用也不属于某个工作区。</div>
+    <div class="pane-intro">应用版本、在线更新与本地数据。</div>
+    <div class="st-sec">
+      <h2>在线更新</h2>
+      <div class="srow">
+        <div class="sk">自动检查更新<div class="sd">启动后 10 秒自动检查，发现新版本在后台静默下载；正常退出 Orbit 时自动完成安装</div></div>
+        <div class="sv">
+          <div class="toggle" :class="{ on: settings.update.autoCheck }" role="switch" :aria-checked="settings.update.autoCheck" @click="toggleAutoCheckUpdate"></div>
+        </div>
+      </div>
+      <div class="srow">
+        <div class="sk">当前状态<div class="sd upd-status-desc">{{ updateStatusText }}</div></div>
+        <div class="sv upd-actions">
+          <button v-if="updateState.status === 'available'" class="sbtn" @click="startUpdateDownload">立即下载</button>
+          <button
+            v-if="updateState.status === 'downloaded'"
+            class="sbtn dark"
+            :disabled="installBusy"
+            @click="restartInstallFromSettings"
+          >{{ installBusy ? '正在重启…' : '立即重启安装' }}</button>
+          <button
+            v-else
+            class="sbtn"
+            :disabled="manualChecking || updateState.status === 'checking'"
+            @click="checkUpdateFromSettings"
+          >{{ manualChecking || updateState.status === 'checking' ? '正在检查…' : '检查更新' }}</button>
+          <button
+            v-if="updateState.latestVersion && updateState.status !== 'checking' && (updateState.status === 'available' || updateState.status === 'downloading' || updateState.status === 'downloaded')"
+            class="sbtn link-btn"
+            @click="openReleasePage"
+          >发布页</button>
+        </div>
+      </div>
+
+      <div v-if="updateState.status === 'downloading'" class="srow">
+        <div class="sk">下载进度<div class="sd">下载期间可正常使用 Orbit，不会打断当前工作</div></div>
+        <div class="sv upd-progress-wrap">
+          <div class="upd-bar"><div class="upd-bar-in" :style="{ width: `${updateState.percent}%` }"></div></div>
+          <span class="version">{{ updateState.percent }}%</span>
+        </div>
+      </div>
+
+      <div v-if="settings.update.skippedVersion" class="srow">
+        <div class="sk">已跳过版本<div class="sd">v{{ settings.update.skippedVersion }} 不再自动下载和提醒；取消跳过可恢复</div></div>
+        <div class="sv"><button class="sbtn" @click="unskipUpdateVersion">取消跳过</button></div>
+      </div>
+      <div v-else-if="updateState.status === 'downloaded' && updateState.latestVersion" class="srow">
+        <div class="sk">不想升这个版本？<div class="sd">跳过后不再后台下载该版本，也不会在退出时自动安装</div></div>
+        <div class="sv"><button class="sbtn" @click="skipUpdateVersion">跳过此版本</button></div>
+      </div>
+
+      <div v-if="updateState.status === 'error' && updateState.errorCode !== 'DEV_MODE'" class="srow">
+        <div class="sk">手动下载兜底<div class="sd">也可以直接用浏览器下载最新安装包覆盖安装，笔记与工作区文件不受影响</div></div>
+        <div class="sv"><button class="sbtn" @click="openReleasePage">前往 GitHub 发布页</button></div>
+      </div>
+
+      <div v-if="updateState.releaseNotes && updateState.status !== 'idle'" class="upd-notes-box">
+        <div class="upd-notes-title">v{{ updateState.latestVersion }} 更新内容</div>
+        <div class="upd-notes-body">{{ updateState.releaseNotes }}</div>
+      </div>
+    </div>
+
     <div class="st-sec">
       <h2>版本与数据</h2>
       <div class="srow">
@@ -1126,6 +1285,14 @@ function openDevTools(): void {
   color: var(--ink);
   font-weight: 600;
   border: 1px solid var(--line-soft);
+}
+.sm-nav { justify-content: space-between; }
+.sm-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2f9e5b;
+  flex-shrink: 0;
 }
 .settings-side-foot {
   margin-top: auto;
@@ -1698,6 +1865,60 @@ function openDevTools(): void {
   font-family: var(--font-mono);
   font-size: 12.5px;
   color: var(--ink-2);
+}
+
+/* 在线更新状态行 */
+.upd-status-desc {
+  max-width: 460px;
+  white-space: normal;
+  line-height: 1.5;
+}
+.upd-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.upd-progress-wrap {
+  gap: 10px;
+}
+.upd-bar {
+  width: 180px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+.upd-bar-in {
+  height: 100%;
+  background: var(--ink);
+  border-radius: 3px;
+  transition: width 0.2s;
+}
+.link-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-3);
+}
+.upd-notes-box {
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--hover);
+}
+.upd-notes-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+.upd-notes-body {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-2);
+  white-space: pre-line;
+  max-height: 200px;
+  overflow-y: auto;
+  word-break: break-word;
 }
 
 /* 轻量 toast */

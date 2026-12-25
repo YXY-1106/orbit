@@ -15,6 +15,8 @@ import PipWindow from './components/PipWindow.vue'
 import FullWindow from './components/FullWindow.vue'
 import WorkspaceLoading from './components/WorkspaceLoading.vue'
 import CheckinAlertToast from './components/CheckinAlertToast.vue'
+import TaskReminderToast from './components/TaskReminderToast.vue'
+import UpdateToast from './components/UpdateToast.vue'
 import CheckinAlertWindow from './components/CheckinAlertWindow.vue'
 import QuickCapture from './components/QuickCapture.vue'
 import { loadPomodoro, handlePipAction, flushPomodoro, setMode } from './stores/pomodoro'
@@ -773,6 +775,10 @@ function endResize() {
   <template v-else>
     <!-- 主窗口里的确认浮层：工作区内点「预览」或目标页触发时用 -->
     <CheckinAlertToast />
+    <!-- 逐任务到点提醒：清单任务到点后在右下角弹「待办时间到了」轻提醒卡片 -->
+    <TaskReminderToast v-if="!isPip && !isFull && !isDetached" />
+    <!-- 在线更新：新版本后台下载完成后在右上角弹一次轻卡片 -->
+    <UpdateToast v-if="!isPip && !isFull && !isDetached" />
 
     <FullWindow v-if="isFull" />
   <PipWindow v-else-if="isPip" />

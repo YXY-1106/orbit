@@ -27,7 +27,10 @@ import type {
   SearchHit,
   RecentWorkspace,
   SessionSnapshot,
+  TaskReminderPayload,
   TaskTrashEntry,
+  UpdateSettings,
+  UpdateState,
   TasksFile,
   TasksLoadResult,
   WorkspaceConfig,
@@ -64,7 +67,10 @@ export type {
   RecentWorkspace,
   SearchHit,
   SessionSnapshot,
+  TaskReminderPayload,
   TaskTrashEntry,
+  UpdateSettings,
+  UpdateState,
   TasksFile,
   TasksLoadResult,
   WorkspaceConfig,
@@ -376,6 +382,23 @@ const api = {
     }
   },
 
+  update: {
+    getState: (): Promise<UpdateState> => ipcRenderer.invoke('update:getState'),
+    /** 手动检查一次（设置页「检查更新」按钮）；失败原因通过返回的 state 给出 */
+    check: (): Promise<UpdateState> => ipcRenderer.invoke('update:check'),
+    /** 后台开始下载新版本；手动触发时会解除对该版本的跳过 */
+    download: (): Promise<UpdateState> => ipcRenderer.invoke('update:download'),
+    /** 重启并静默安装已下载好的版本（自动重新启动新版） */
+    install: (): Promise<void> => ipcRenderer.invoke('update:install'),
+    /** 跳过当前发现的版本：不再自动下载，也不再随退出自动安装 */
+    skip: (): Promise<UpdateState> => ipcRenderer.invoke('update:skip'),
+    onState: (cb: (s: UpdateState) => void): (() => void) => {
+      const handler = (_e: unknown, s: UpdateState) => cb(s)
+      ipcRenderer.on('update:state', handler)
+      return () => ipcRenderer.removeListener('update:state', handler)
+    }
+  },
+
   app: {
     quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),
     /** 打开外部链接（仅 http/https，主进程会再校验一次） */
@@ -419,6 +442,24 @@ const api = {
       ipcRenderer.on('tasks:open-view', handler)
       return () => ipcRenderer.removeListener('tasks:open-view', handler)
     },
+    /** 逐任务提醒到点：主进程推来载荷，右下角弹轻提醒卡片 */
+    onReminderDue: (cb: (payload: TaskReminderPayload) => void): (() => void) => {
+      const handler = (_e: unknown, payload: TaskReminderPayload) => cb(payload)
+      ipcRenderer.on('tasks:reminder-due', handler)
+      return () => ipcRenderer.removeListener('tasks:reminder-due', handler)
+    },
+    /** 卡片挂载后主动拉一次：窗口加载前已触发的提醒不至于丢 */
+    reminderState: (): Promise<TaskReminderPayload[]> =>
+      ipcRenderer.invoke('tasks:reminderState'),
+    /** 轻提醒卡片上的「10 分钟后提醒」：主进程挂一次性定时器，收进托盘也照常响 */
+    snoozeReminder: (payload: TaskReminderPayload, minutes: number): void =>
+      ipcRenderer.send('tasks:snoozeReminder', payload, minutes),
+    /** 轻提醒卡片上的「知道了」：关掉卡片并取消待触发的稍后提醒 */
+    dismissReminder: (payload: TaskReminderPayload): void =>
+      ipcRenderer.send('tasks:dismissReminder', payload),
+    /** 轻提醒卡片上的「标记完成」：任务已在渲染层完成，主进程同步收掉定时器 */
+    completeReminder: (payload: TaskReminderPayload): void =>
+      ipcRenderer.send('tasks:completeReminder', payload),
     /** 导出带日期的未完成任务为 .ics 日历文件 */
     exportIcs: (
       range: '30d' | 'all'

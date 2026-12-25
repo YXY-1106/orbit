@@ -94,6 +94,54 @@ export interface AppSettings {
   keybindings: Keybindings
   /** 清单每日提醒：到点发一条系统通知，汇总今日待办与逾期 */
   taskReminder: { enabled: boolean; time: string }
+  /** 在线更新：是否自动检查，以及用户点了「跳过此版本」的版本号 */
+  update: UpdateSettings
+}
+
+/** 自动更新持久化设置（存 settings.json，跟这台机器走） */
+export interface UpdateSettings {
+  /** 启动后自动检查并在后台下载新版本 */
+  autoCheck: boolean
+  /** 用户选择不再提醒的版本；null 表示没有跳过 */
+  skippedVersion: string | null
+}
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'not-available'
+  | 'error'
+
+/** 自动更新实时状态：由主进程推送 update:state，主窗口/设置页共用 */
+export interface UpdateState {
+  status: UpdateStatus
+  /** 当前运行版本（app.getVersion()） */
+  currentVersion: string
+  /** 最新发现的新版本号，尚未检查到时为 null */
+  latestVersion: string | null
+  /** 更新说明纯文本（已从 HTML / Markdown 转成纯文本） */
+  releaseNotes: string
+  /** 发布时间（ISO） */
+  releaseDate: string | null
+  /** 下载进度 0-100 */
+  percent: number
+  /** 已下载字节数 */
+  transferred: number
+  /** 安装包总字节数 */
+  total: number
+  /** 本次错误说明（可直接展示） */
+  error: string | null
+  /** 错误码：用于判断是否要给「手动下载」兜底 */
+  errorCode: string | null
+  /** GitHub Releases 页面地址 */
+  releaseUrl: string
+  /** 上次检查结束时间（ISO） */
+  checkedAt: string | null
+  /** 当前环境是否支持自动更新（仅打包安装后的版本为 true） */
+  supported: boolean
 }
 
 /** 开机自启的系统真实状态；设置页据此显示支持情况与当前是否已加入启动项 */
@@ -505,6 +553,20 @@ export interface Task {
   archived?: boolean
   /** 前置任务 id：未完成前不允许勾选完成 */
   blockedBy?: string | null
+  /** 逐任务提醒时刻 YYYY-MM-DDTHH:mm（本地时间）；null / 缺省表示不提醒 */
+  remindAt?: string | null
+}
+
+/**
+ * 逐任务提醒到点后推给渲染层的载荷。
+ * 主进程负责到点调度，渲染层只负责在右下角弹出「待办时间到了」轻提醒卡片。
+ */
+export interface TaskReminderPayload {
+  taskId: string
+  title: string
+  listName: string
+  /** 提醒时刻 YYYY-MM-DDTHH:mm */
+  remindAt: string
 }
 
 export interface TaskList {

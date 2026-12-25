@@ -326,6 +326,7 @@
 }
 .tk-meta .pr{font-weight:600;color:var(--ink-2);letter-spacing:.02em;}
 .tk-meta .over{color:var(--ink);font-weight:600;}
+.tk-meta .rem{color:var(--ink);font-weight:600;}
 
 .tk-empty{
   padding:56px 20px;text-align:center;
@@ -591,6 +592,18 @@ body.tk-resizing{cursor:col-resize;user-select:none;}
   padding:5px 10px;transition:all .15s;
 }
 .tk-done-more:hover{border-color:var(--ink-3);color:var(--ink);background:var(--hover);}
+
+.tk-remind-row{display:flex;align-items:center;gap:8px;}
+.tk-f input[type=datetime-local]{
+  width:100%;height:34px;
+  border:1px solid var(--line);border-radius:6px;
+  background:var(--paper);padding:0 9px;
+  font-family:var(--font-sans);font-size:12.5px;color:var(--ink);
+  outline:none;transition:border-color .15s;color-scheme:light;
+}
+:root[data-theme="dark"] .tk-f input[type=datetime-local]{color-scheme:dark;}
+.tk-f input[type=datetime-local]:focus{border-color:var(--ink-3);}
+.tk-remind-clear{margin-top:0;flex-shrink:0;height:34px;}
 
 .tk-datehint{
   margin:-4px 0 2px;

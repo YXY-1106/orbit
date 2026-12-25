@@ -105,7 +105,7 @@ export function flushSession(): void {
  * 同步上报，只给"页面正在卸载"用。
  * 页面卸载时异步 IPC 会被直接掐断，只有 sendSync 能保证这一笔真的写进磁盘。
  */
-function flushSessionSync(): void {
+export function flushSessionSync(): void {
   if (timer) {
     clearTimeout(timer)
     timer = null

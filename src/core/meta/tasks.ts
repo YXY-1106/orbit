@@ -67,6 +67,18 @@ function normalizeDate(value: unknown): string | null {
   return value
 }
 
+/** 逐任务提醒时刻：只接受真实存在的 YYYY-MM-DDTHH:mm（本地时间，不带时区） */
+function normalizeRemindAt(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value)
+  if (!m) return null
+  if (!normalizeDate(`${m[1]}-${m[2]}-${m[3]}`)) return null
+  const hh = Number(m[4])
+  const mm = Number(m[5])
+  if (hh > 23 || mm > 59) return null
+  return value
+}
+
 /** 字符串数组：去重、去空、限长，避免手改文件时塞进奇怪的值 */
 function stringList(value: unknown, limit = 64): string[] {
   if (!Array.isArray(value)) return []
@@ -139,7 +151,8 @@ function normalizeTask(raw: unknown, seen: Set<string>): Task | null {
     doneAt: status === 'done' ? (doneAt ?? new Date().toISOString().slice(0, 10)) : null,
     repeat: REPEATS.includes(t.repeat as RepeatRule) ? (t.repeat as RepeatRule) : null,
     archived: t.archived === true,
-    blockedBy: typeof t.blockedBy === 'string' && t.blockedBy ? t.blockedBy : null
+    blockedBy: typeof t.blockedBy === 'string' && t.blockedBy ? t.blockedBy : null,
+    remindAt: normalizeRemindAt(t.remindAt)
   }
 }
 

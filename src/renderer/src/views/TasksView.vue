@@ -701,6 +701,7 @@ const addPreview = computed(() => {
   if (p.title !== raw) parts.push(`标题「${p.title}」`)
   if (p.priority) parts.push(T.PRIO_TEXT[p.priority])
   if (p.estimate) parts.push(`${p.estimate} 分钟`)
+  if (p.remindAt) parts.push(`提醒 ${T.fmtRemind(p.remindAt)}`)
   if (p.due) parts.push(`截止 ${T.shortDate(p.due)}`)
   for (const tag of p.tags) parts.push(`#${tag}`)
   return parts.length ? parts.join(' · ') : null
@@ -710,16 +711,16 @@ async function addTask(): Promise<void> {
   const raw = addText.value.trim()
   if (!raw) return
   if (tasks.view === 'done') return
+  const parsed = T.parseQuickInput(raw)
   const created = await T.addTask(raw)
   if (!created) {
     showToast('先写任务标题')
     return
   }
   addText.value = ''
-  const autoDue = (tasks.view === 'today' || tasks.view === 'week') && !T.parseQuickInput(raw).due
-  showToast(
-    `已添加到「${T.targetList().name}」${autoDue ? '，截止今天' : ''}`
-  )
+  const autoDue = (tasks.view === 'today' || tasks.view === 'week') && !parsed.due
+  const remindTip = parsed.remindAt ? `，提醒 ${T.fmtRemind(parsed.remindAt)}` : ''
+  showToast(`已添加到「${T.targetList().name}」${autoDue ? '，截止今天' : ''}${remindTip}`)
 }
 
 function metaOf(task: Task): string[] {
@@ -728,6 +729,9 @@ function metaOf(task: Task): string[] {
   if (task.due) {
     const over = task.due < today && task.status !== 'done'
     out.push(`${over ? '逾期' : '截止'} ${T.shortDate(task.due)}`)
+  }
+  if (task.remindAt && task.status !== 'done') {
+    out.push(`提醒 ${T.fmtRemind(task.remindAt)}${T.isRemindPassed(task) ? ' 已到点' : ''}`)
   }
   if (task.scheduled && task.scheduled !== task.due) out.push(`计划 ${T.shortDate(task.scheduled)}`)
   if (task.priority) out.push(T.PRIO_LABEL[task.priority])
@@ -984,6 +988,14 @@ function onTagsChange(e: Event): void {
     .map((s) => s.replace(/^#/, ''))
     .filter(Boolean)
   void persist()
+}
+
+/** 详情面板改提醒时刻：空值 = 取消提醒；datetime-local 的值就是 YYYY-MM-DDTHH:mm */
+function onRemindChange(e: Event): void {
+  if (!detailTask.value) return
+  const raw = (e.target as HTMLInputElement).value
+  const next = raw && T.parseStamp(raw) ? raw.slice(0, 16) : null
+  void updateTask(detailTask.value.id, { remindAt: next }, true)
 }
 
 async function addSubtask(): Promise<void> {
@@ -1359,7 +1371,7 @@ async function reloadAfterFix(): Promise<void> {
             @keydown.enter="addTask"
           />
           <span class="hint" :class="{ preview: !!addPreview }">
-            {{ addPreview || '#标签 · !高 · 10m · @11-25 · @明天' }}
+            {{ addPreview || '#标签 · !高 · 10m · @明天 · 半小时后' }}
           </span>
         </div>
       </div>
@@ -1409,7 +1421,7 @@ async function reloadAfterFix(): Promise<void> {
                   <div class="tk-title">{{ item.task.title }}</div>
                   <div class="tk-meta">
                     <template v-for="(m, idx) in metaOf(item.task)" :key="idx">
-                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#') }">
+                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒') }">
                         {{ m }}
                       </span>
                     </template>
@@ -1490,7 +1502,7 @@ async function reloadAfterFix(): Promise<void> {
                   <div class="tk-title">{{ item.task.title }}</div>
                   <div class="tk-meta">
                     <template v-for="(m, idx) in metaOf(item.task)" :key="idx">
-                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#') }">
+                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒') }">
                         {{ m }}
                       </span>
                     </template>
@@ -1613,8 +1625,27 @@ async function reloadAfterFix(): Promise<void> {
             @update:model-value="updateTask(detailTask.id, { scheduled: $event || null }, true)"
           />
         </div>
+        <div class="tk-f">
+          <label>提醒时间</label>
+          <div class="tk-remind-row">
+            <input
+              class="tk-remind"
+              type="datetime-local"
+              :value="detailTask.remindAt ?? ''"
+              @change="onRemindChange"
+            />
+            <button
+              v-if="detailTask.remindAt"
+              class="tk-mini tk-remind-clear"
+              data-tip="取消这条任务的到点提醒"
+              @click="updateTask(detailTask.id, { remindAt: null }, true)"
+            >
+              清除
+            </button>
+          </div>
+        </div>
         <div class="tk-datehint">
-          开始=最早可做 · 计划=打算做的日子 · 截止=必须完成；「今天」视图会显示截止今天、已逾期、计划今天或开始今天的任务。
+          开始=最早可做 · 计划=打算做的日子 · 截止=必须完成；「今天」视图会显示截止今天、已逾期、计划今天或开始今天的任务。设了提醒的任务到点会在右下角弹出轻提醒。
         </div>
         <div class="tk-f">
           <label>重复</label>

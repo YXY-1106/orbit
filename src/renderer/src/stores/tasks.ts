@@ -141,6 +141,53 @@ export function shortDate(iso: string | null): string {
   return parts.length === 3 ? `${parts[1]}-${parts[2]}` : iso
 }
 
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+/** Date → 本地日期 YYYY-MM-DD */
+function dateOf(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+/** Date → 本地提醒时刻 YYYY-MM-DDTHH:mm（不带时区，和 tasks.json 里的格式一致） */
+export function stampOf(d: Date): string {
+  return `${dateOf(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+/** 把 YYYY-MM-DDTHH:mm 解析成本地 Date；非法值返回 null */
+export function parseStamp(value: string | null | undefined): Date | null {
+  if (!value) return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value)
+  if (!m) return null
+  const y = Number(m[1])
+  const mo = Number(m[2])
+  const d = Number(m[3])
+  const hh = Number(m[4])
+  const mm = Number(m[5])
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mm > 59) return null
+  const date = new Date(y, mo - 1, d, hh, mm, 0, 0)
+  if (date.getFullYear() !== y || date.getMonth() !== mo - 1 || date.getDate() !== d) return null
+  return date
+}
+
+/** 提醒时刻的展示文案：今天 14:30 / 明天 09:00 / 12月26日 14:30 */
+export function fmtRemind(remindAt: string | null | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(remindAt ?? '')
+  if (!m) return ''
+  const day = `${m[1]}-${m[2]}-${m[3]}`
+  const hm = `${m[4]}:${m[5]}`
+  if (day === todayISO()) return `今天 ${hm}`
+  if (day === shiftISO(1)) return `明天 ${hm}`
+  return `${Number(m[2])}月${Number(m[3])}日 ${hm}`
+}
+
+/** 提醒时刻是否已经到点（未完成任务的 meta 行据此显示「已到点」） */
+export function isRemindPassed(task: Task): boolean {
+  if (!task.remindAt || task.status === 'done') return false
+  return (parseStamp(task.remindAt)?.getTime() ?? Infinity) <= Date.now()
+}
+
 export const PRIO_LABEL: Record<TaskPriority, string> = {
   high: 'P1',
   medium: 'P2',
@@ -703,7 +750,8 @@ function emptyTask(title: string): Task {
     doneAt: null,
     repeat: null,
     archived: false,
-    blockedBy: null
+    blockedBy: null,
+    remindAt: null
   }
 }
 
@@ -972,7 +1020,8 @@ function isValidISODate(value: string): boolean {
 }
 
 /**
- * 快速添加语法：#标签、!高/!中/!低/!1/!2/!3、10m/1h、@11-25 / @2026-11-25 / @今天 / @明天 / @后天
+ * 快速添加语法：#标签、!高/!中/!低/!1/!2/!3、10m/1h、@11-25 / @2026-11-25 / @今天 / @明天 / @后天，
+ * 以及自然时间提醒：半小时后 / 30分钟后 / 2小时后 / @14:30 / 15:30 / @下午3点半 / 9点。
  *
  * 所有语法标记都要求出现在行首或空白之后，避免把「复习!高数」「C#入门」这类正常标题拆坏。
  * 短日期不带年份：算出来已经早于今天的，按"下一个该日子"补到下一年（12 月写 @01-05 不会直接变逾期）。
@@ -984,6 +1033,7 @@ export function parseQuickInput(raw: string): {
   priority: TaskPriority | null
   estimate: number | null
   due: string | null
+  remindAt: string | null
 } {
   let s = raw
   const tags: string[] = []
@@ -1016,7 +1066,7 @@ export function parseQuickInput(raw: string): {
   const year = today.slice(0, 4)
 
   // 关键词：@今天 / @明天 / @后天
-  const kw = /(^|\s)@(今天|明天|后天)(?=\s|$)/.exec(s)
+  const kw = /(^|\s)@(今天|明天|后天)(?=\s|$|\d|凌晨|早上|上午|中午|下午|傍晚|晚上)/.exec(s)
   if (kw) {
     const offset = kw[2] === '今天' ? 0 : kw[2] === '明天' ? 1 : 2
     due = shiftISO(offset)
@@ -1054,7 +1104,113 @@ export function parseQuickInput(raw: string): {
     }
   }
 
-  return { title: s.replace(/\s+/g, ' ').trim(), tags, priority, estimate, due }
+  // ------------------------------------------------------------------
+  // 自然时间 → 逐任务提醒（remindAt）
+  // 支持：半小时后 / 30分钟后 / 1.5小时后、@14:30 / 15:30、@下午3点半 / 9点
+  // ------------------------------------------------------------------
+  let remindAt: string | null = null
+  const now = new Date()
+
+  // 相对时间：从「现在」往后算，直接得出提醒时刻
+  // 中文习惯里时间短语后面常常不带空格（「半小时后提交复盘」），所以不要求尾部空白
+  const rel =
+    /(^|\s)(半个?小时|(\d+(?:\.\d+)?)\s*个?\s*分钟|(\d+(?:\.\d+)?)\s*个?\s*小时)(?:之?后)/.exec(
+      s
+    )
+  if (rel) {
+    let mins = 30
+    if (rel[3]) mins = Math.round(Number(rel[3]))
+    else if (rel[4]) mins = Math.round(Number(rel[4]) * 60)
+    if (mins > 0 && mins <= 60 * 24 * 30) {
+      remindAt = stampOf(new Date(now.getTime() + mins * 60_000))
+      s = s.replace(rel[0], rel[1])
+    }
+  }
+
+  // 绝对时刻：到点若已过去，顺延到明天（和「今天 14:30」的直觉一致）
+  if (!remindAt) {
+    let clock: { h: number; m: number; text: string; lead: string; index: number } | null = null
+
+    const colon = /(^|\s)(@?)(\d{1,2})[:：](\d{2})(?!\d)/.exec(s)
+    if (colon) {
+      const h = Number(colon[3])
+      const m = Number(colon[4])
+      if (h <= 23 && m <= 59) {
+        clock = { h, m, text: colon[0], lead: colon[1], index: colon.index }
+      }
+    }
+
+    if (!clock) {
+      const dianRe =
+        /(^|\s)(@?)(凌晨|早上|上午|中午|下午|傍晚|晚上)?(\d{1,2})点(半|整|(\d{1,2})分?)?/g
+      let m: RegExpExecArray | null
+      while ((m = dianRe.exec(s))) {
+        const at = m.index
+        const bare = !m[2] && !m[3]
+        // 不带 @ 也不带时段词的裸「N点」：避开「第3点」「3点建议」这类序数 / 普通词用法，
+        // 必须和后面的内容隔开（空格 / 标点）才当作时刻
+        if (bare && s.slice(0, at).trimEnd().endsWith('第')) continue
+        if (bare) {
+          const nextChar = s.charAt(at + m[0].length)
+          if (nextChar && !/[\s,，。；;]/.test(nextChar)) continue
+        }
+        let h = Number(m[4])
+        const period = m[3]
+        if (period && /下午|傍晚|晚上/.test(period)) {
+          if (h < 12) h += 12
+        } else if (period === '中午') {
+          if (h < 11) h += 12
+        } else if (period === '凌晨' && h === 12) {
+          h = 0
+        }
+        if (h > 23) continue
+        const part = m[5] ?? ''
+        let mm = 0
+        if (part === '半') mm = 30
+        else if (part === '整' || !part) mm = 0
+        else mm = Number(m[6])
+        if (mm > 59) continue
+        clock = { h, m: mm, text: m[0], lead: m[1], index: at }
+        break
+      }
+    }
+
+    if (clock) {
+      let target: Date
+      if (due) {
+        target = new Date(
+          Number(due.slice(0, 4)),
+          Number(due.slice(5, 7)) - 1,
+          Number(due.slice(8, 10)),
+          clock.h,
+          clock.m,
+          0,
+          0
+        )
+        if (due === todayISO() && target.getTime() <= now.getTime()) {
+          target.setDate(target.getDate() + 1)
+        }
+      } else {
+        target = new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getDate(),
+          clock.h,
+          clock.m,
+          0,
+          0
+        )
+        if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1)
+      }
+      remindAt = stampOf(target)
+      s = s.slice(0, clock.index) + clock.lead + s.slice(clock.index + clock.text.length)
+    }
+  }
+
+  // 设了提醒却没写日期：截止日跟着提醒当天走，保证任务能出现在「今天 / 近7天」视图
+  if (remindAt && !due) due = remindAt.slice(0, 10)
+
+  return { title: s.replace(/\s+/g, ' ').trim(), tags, priority, estimate, due, remindAt }
 }
 
 export async function addTask(
@@ -1069,6 +1225,7 @@ export async function addTask(
   task.priority = parsed.priority
   task.estimate = parsed.estimate
   task.due = parsed.due
+  task.remindAt = parsed.remindAt
   task.goal = opts.goal ?? null
   // 在「今天 / 近 7 天」里添加任务时默认截止今天，否则任务会立刻从当前视图消失
   if (!task.due && (tasks.view === 'today' || tasks.view === 'week')) {
@@ -1102,6 +1259,8 @@ function spawnNextRepeat(found: TaskItem): void {
   }
   if (t.due) next.due = nextDue
   else next.scheduled = nextDue
+  // 周期任务带提醒：下一次沿用同一个时刻，只把日期推到下一周期
+  if (t.remindAt) next.remindAt = `${nextDue}T${t.remindAt.slice(11)}`
   const index = found.list.tasks.findIndex((x) => x.id === t.id)
   found.list.tasks.splice(index + 1, 0, next)
   lastGoodTitles.set(next.id, next.title)
@@ -1134,7 +1293,23 @@ export function blockerOf(task: Task): Task | null {
 
 export async function updateTask(
   id: string,
-  patch: Partial<Pick<Task, 'title' | 'note' | 'status' | 'priority' | 'tags' | 'due' | 'start' | 'scheduled' | 'goal' | 'repeat' | 'blockedBy'>>,
+  patch: Partial<
+    Pick<
+      Task,
+      | 'title'
+      | 'note'
+      | 'status'
+      | 'priority'
+      | 'tags'
+      | 'due'
+      | 'start'
+      | 'scheduled'
+      | 'goal'
+      | 'repeat'
+      | 'blockedBy'
+      | 'remindAt'
+    >
+  >,
   immediate = false
 ): Promise<boolean> {
   const found = findTask(id)
@@ -1150,6 +1325,8 @@ export async function updateTask(
     nextPatch.title = lastGoodTitles.get(id) || found.task.title || '未命名任务'
   }
   Object.assign(found.task, nextPatch)
+  // 设了提醒但还没有截止日：把截止日补成提醒当天，任务才会出现在「今天 / 近7天」视图
+  if (nextPatch.remindAt && !found.task.due) found.task.due = nextPatch.remindAt.slice(0, 10)
   if (typeof nextPatch.title === 'string' && nextPatch.title.trim()) {
     lastGoodTitles.set(id, nextPatch.title)
   }
