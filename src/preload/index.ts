@@ -476,6 +476,30 @@ const api = {
     }
   },
 
+  /** 桌面置顶便签：独立无边框浮窗，与主清单共用同一份 meta/tasks.json */
+  sticky: {
+    open: (taskId: string, x?: number, y?: number): Promise<boolean> =>
+      ipcRenderer.invoke('sticky:open', taskId, x, y),
+    close: (taskId: string): void => ipcRenderer.send('sticky:close', taskId),
+    isOpen: (taskId: string): Promise<boolean> => ipcRenderer.invoke('sticky:isOpen', taskId),
+    moveBegin: (taskId: string): Promise<boolean> =>
+      ipcRenderer.invoke('sticky:moveBegin', taskId),
+    moveTick: (taskId: string): Promise<boolean> => ipcRenderer.invoke('sticky:moveTick', taskId),
+    moveEnd: (taskId: string): Promise<void> => ipcRenderer.invoke('sticky:moveEnd', taskId),
+    resize: (height: number): void => ipcRenderer.send('sticky:resize', height),
+    setPinned: (taskId: string, pinned: boolean): Promise<void> =>
+      ipcRenderer.invoke('sticky:setPinned', taskId, pinned),
+    locate: (taskId: string): void => ipcRenderer.send('sticky:locate', taskId),
+    archive: (taskId: string): void => ipcRenderer.send('sticky:archive', taskId),
+    focusMain: (): void => ipcRenderer.send('sticky:focusMain'),
+    /** 主窗口收到「在清单中定位」时触发 */
+    onLocate: (cb: (taskId: string) => void): (() => void) => {
+      const handler = (_e: unknown, taskId: string) => cb(taskId)
+      ipcRenderer.on('sticky:locate', handler)
+      return () => ipcRenderer.removeListener('sticky:locate', handler)
+    }
+  },
+
   /** 全局快速收集窗口：回车创建后关闭自己 */
   quick: {
     close: (): void => ipcRenderer.send('quick:close'),

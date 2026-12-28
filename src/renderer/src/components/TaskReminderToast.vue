@@ -21,6 +21,14 @@ function keyOf(p: TaskReminderPayload): string {
   return `${p.taskId}@${p.remindAt}`
 }
 
+/**
+ * 队列里的对象是 Vue 的响应式 Proxy，直接丢给 ipcRenderer 会因结构化克隆失败而报错
+ * （卡片按钮看起来点了没反应）。发给主进程前先拆成普通对象。
+ */
+function plain(p: TaskReminderPayload): TaskReminderPayload {
+  return { taskId: p.taskId, title: p.title, listName: p.listName, remindAt: p.remindAt }
+}
+
 /** 只展示仍存在、还没完成的任务；别处勾完或删掉后卡片自动收起 */
 const current = computed<TaskReminderPayload | null>(() => {
   for (const p of queue.value) {
@@ -54,7 +62,7 @@ function dismiss(): void {
   const p = current.value
   if (!p) return
   error.value = ''
-  window.orbit.tasks.dismissReminder(p)
+  window.orbit.tasks.dismissReminder(plain(p))
   removeFromQueue(p)
 }
 
@@ -62,7 +70,7 @@ function snooze(): void {
   const p = current.value
   if (!p) return
   error.value = ''
-  window.orbit.tasks.snoozeReminder(p, SNOOZE_MIN)
+  window.orbit.tasks.snoozeReminder(plain(p), SNOOZE_MIN)
   removeFromQueue(p)
 }
 
@@ -75,7 +83,7 @@ async function complete(): Promise<void> {
     error.value = '还有前置任务没完成，暂时不能标记完成'
     return
   }
-  window.orbit.tasks.completeReminder(p)
+  window.orbit.tasks.completeReminder(plain(p))
   removeFromQueue(p)
 }
 

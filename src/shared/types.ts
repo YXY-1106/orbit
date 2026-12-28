@@ -527,6 +527,15 @@ export interface Subtask {
   done: boolean
 }
 
+/** 任务拖出到桌面后的置顶便签状态：位置与置顶开关，随任务一起落盘 */
+export interface StickyNoteState {
+  /** 便签左上角屏幕坐标 */
+  x: number
+  y: number
+  /** true = 始终置顶；false = 仍在桌面但会被其他窗口遮挡 */
+  pinned: boolean
+}
+
 export interface Task {
   id: string
   title: string
@@ -555,6 +564,8 @@ export interface Task {
   blockedBy?: string | null
   /** 逐任务提醒时刻 YYYY-MM-DDTHH:mm（本地时间）；null / 缺省表示不提醒 */
   remindAt?: string | null
+  /** 桌面置顶便签的位置与置顶状态；null / 缺省表示当前没有拖出便签 */
+  sticky?: StickyNoteState | null
 }
 
 /**

@@ -325,10 +325,10 @@ const prioFilterOptions: SelectOption[] = [
   { value: 'low', label: 'P3 低' }
 ]
 const detailPrioOptions: SelectOption[] = [
-  { value: '', label: '—' },
-  { value: 'high', label: 'P1' },
-  { value: 'medium', label: 'P2' },
-  { value: 'low', label: 'P3' }
+  { value: '', label: '无优先级' },
+  { value: 'high', label: 'P1 高' },
+  { value: 'medium', label: 'P2 中' },
+  { value: 'low', label: 'P3 低' }
 ]
 const repeatOptions: SelectOption[] = [
   { value: '', label: '不重复' },
@@ -724,6 +724,8 @@ async function addTask(): Promise<void> {
 }
 
 function metaOf(task: Task): string[] {
+  // 读一下 clockTick：到点后靠它触发的重渲染把「已到点」刷出来，否则要等别的交互才更新
+  void clockTick.value
   const out: string[] = []
   const today = T.todayISO()
   if (task.due) {
@@ -742,6 +744,7 @@ function metaOf(task: Task): string[] {
   if (task.subtasks.length) {
     out.push(`子任务 ${task.subtasks.filter((s) => s.done).length}/${task.subtasks.length}`)
   }
+  if (task.sticky && task.status !== 'done') out.push('桌面便签')
   if (task.repeat) out.push(T.REPEAT_LABEL[task.repeat])
   if (task.blockedBy) {
     const blocker = T.findTask(task.blockedBy)
@@ -813,9 +816,68 @@ function onDrop(e: DragEvent, id: string): void {
   dropTarget.value = null
 }
 
-function onDragEnd(): void {
+function onDragEnd(e?: DragEvent): void {
+  const id = dragId.value
   dragId.value = null
   dropTarget.value = null
+  // 任务排序模式下把任务拖出主窗口外松手 → 在松手处生成桌面置顶便签
+  if (!id || !e) return
+  if (e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight) {
+    void openSticky(id, e.screenX - 150, e.screenY - 20)
+  }
+}
+
+/* ---------- 桌面置顶便签 ---------- */
+
+const noteDrag = ref<{ id: string; startX: number; startY: number; x: number; y: number; ghost: boolean } | null>(null)
+const locateId = ref<string | null>(null)
+let locateTimer = 0
+
+async function openSticky(id: string, x?: number, y?: number): Promise<void> {
+  const ok = await window.orbit.sticky.open(id, x, y)
+  if (ok) showToast('已拖出桌面置顶便签')
+}
+
+function onNoteBtnDown(e: PointerEvent, id: string): void {
+  if (e.button !== 0) return
+  e.preventDefault()
+  e.stopPropagation()
+  const btn = e.currentTarget as HTMLElement
+  btn.setPointerCapture(e.pointerId)
+  noteDrag.value = { id, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, ghost: false }
+}
+
+function onNoteBtnMove(e: PointerEvent): void {
+  const d = noteDrag.value
+  if (!d) return
+  d.x = e.clientX
+  d.y = e.clientY
+  if (Math.hypot(d.x - d.startX, d.y - d.startY) > 8) d.ghost = true
+}
+
+async function onNoteBtnUp(e: PointerEvent): Promise<void> {
+  const d = noteDrag.value
+  noteDrag.value = null
+  const btn = e.currentTarget as HTMLElement
+  if (btn.hasPointerCapture?.(e.pointerId)) btn.releasePointerCapture(e.pointerId)
+  if (!d) return
+  if (!d.ghost) {
+    await openSticky(d.id)
+  } else if (d.x < 0 || d.y < 0 || d.x > window.innerWidth || d.y > window.innerHeight) {
+    await openSticky(d.id, e.screenX - 150, e.screenY - 20)
+  }
+}
+
+function onStickyLocate(id: string): void {
+  const item = T.findTask(id)
+  if (!item) return
+  T.setMode('list')
+  T.setView(`list:${item.list.id}`)
+  tasks.selectedId = id
+  locateId.value = id
+  showToast(`已在清单中定位到「${item.task.title}」`)
+  window.clearTimeout(locateTimer)
+  locateTimer = window.setTimeout(() => (locateId.value = null), 1600)
 }
 
 /* ---------- 看板拖拽改状态 ---------- */
@@ -949,7 +1011,15 @@ function trashTime(ts: number): string {
 const detailTask = computed(() => selected.value?.task ?? null)
 const detailList = computed(() => selected.value?.list ?? null)
 const subDraft = ref('')
-const addingSub = ref(false)
+const noteEl = ref<HTMLTextAreaElement | null>(null)
+
+/** 备注随内容长高：空的时候只占一小块，长文自动撑开 */
+function growNote(): void {
+  const el = noteEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.max(64, el.scrollHeight + 2)}px`
+}
 
 async function setStatus(status: TaskStatus): Promise<void> {
   if (!detailTask.value) return
@@ -978,15 +1048,26 @@ function onNoteInput(e: Event): void {
   if (!detailTask.value) return
   detailTask.value.note = (e.target as HTMLTextAreaElement).value
   schedulePersist()
+  growNote()
 }
 
+/** 标签输入框：回车/失焦把新标签追加进去（已存在的自动去重），chip 上的 × 直接移除 */
 function onTagsChange(e: Event): void {
   if (!detailTask.value) return
-  const value = (e.target as HTMLInputElement).value
-  detailTask.value.tags = value
+  const input = e.target as HTMLInputElement
+  const add = input.value
     .split(/[\s,，]+/)
     .map((s) => s.replace(/^#/, ''))
     .filter(Boolean)
+  input.value = ''
+  if (!add.length) return
+  detailTask.value.tags = [...new Set([...detailTask.value.tags, ...add])]
+  void persist()
+}
+
+function removeTag(tag: string): void {
+  if (!detailTask.value) return
+  detailTask.value.tags = detailTask.value.tags.filter((x) => x !== tag)
   void persist()
 }
 
@@ -1001,13 +1082,9 @@ function onRemindChange(e: Event): void {
 async function addSubtask(): Promise<void> {
   if (!detailTask.value) return
   const title = subDraft.value.trim()
-  if (!title) {
-    addingSub.value = false
-    return
-  }
+  if (!title) return
   await T.addSubtask(detailTask.value.id, title)
   subDraft.value = ''
-  addingSub.value = false
 }
 
 async function removeSubtask(id: string): Promise<void> {
@@ -1106,11 +1183,18 @@ useKeyCommand('tasks.close-detail', () => {
 
 let offTasks: (() => void) | null = null
 let offOpenView: (() => void) | null = null
+let offStickyLocate: (() => void) | null = null
+/** 每 20 秒推一次的时钟 tick：让列表中「提醒已到点」这类依赖当前时间的文案自动刷新 */
+const clockTick = ref(0)
+let clockTimer = 0
 
 onMounted(async () => {
   void loadTasks()
   void loadGoals()
   void T.loadTrash()
+  clockTimer = window.setInterval(() => {
+    clockTick.value++
+  }, 20_000)
   offTasks = window.orbit.tasks.onChanged((file) => {
     // 别的窗口改了同一份数据：没有未落盘输入就直接应用，正在输入时等落盘后再重读
     if (file) T.applyRemote(file)
@@ -1120,6 +1204,7 @@ onMounted(async () => {
     T.setMode('list')
     T.setView(view)
   })
+  offStickyLocate = window.orbit.sticky.onLocate(onStickyLocate)
   document.addEventListener('click', closeCtx)
   window.addEventListener('beforeunload', onBeforeUnload)
 })
@@ -1127,9 +1212,12 @@ onMounted(async () => {
 onUnmounted(() => {
   offTasks?.()
   offOpenView?.()
+  offStickyLocate?.()
+  window.clearTimeout(locateTimer)
   document.removeEventListener('click', closeCtx)
   window.removeEventListener('beforeunload', onBeforeUnload)
   window.clearTimeout(toastTimer)
+  window.clearInterval(clockTimer)
   void flushPersist()
 })
 
@@ -1147,8 +1235,8 @@ watch(
   (_id, prev) => {
     // 切走前把空标题收尾，避免留下一个空标题任务停留在内存里
     if (prev) void T.finalizeTitle(prev)
-    addingSub.value = false
     subDraft.value = ''
+    void nextTick(growNote)
   }
 )
 
@@ -1394,6 +1482,7 @@ async function reloadAfterFix(): Promise<void> {
                 :class="{
                   done: item.task.status === 'done',
                   sel: tasks.selectedId === item.task.id,
+                  locate: locateId === item.task.id,
                   dragging: dragId === item.task.id,
                   dropbefore: dropTarget?.id === item.task.id && !dropTarget.after,
                   dropafter: dropTarget?.id === item.task.id && dropTarget.after
@@ -1404,7 +1493,7 @@ async function reloadAfterFix(): Promise<void> {
                 @dragstart="onDragStart($event, item.task.id)"
                 @dragover="onDragOver($event, item.task.id)"
                 @drop="onDrop($event, item.task.id)"
-                @dragend="onDragEnd"
+                @dragend="onDragEnd($event)"
               >
                 <button
                   class="tk-sel"
@@ -1421,7 +1510,7 @@ async function reloadAfterFix(): Promise<void> {
                   <div class="tk-title">{{ item.task.title }}</div>
                   <div class="tk-meta">
                     <template v-for="(m, idx) in metaOf(item.task)" :key="idx">
-                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒') }">
+                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒'), stk: m === '桌面便签' }">
                         {{ m }}
                       </span>
                     </template>
@@ -1452,6 +1541,22 @@ async function reloadAfterFix(): Promise<void> {
                     </div>
                   </template>
                 </div>
+                <button
+                  class="tk-sticky-btn"
+                  :class="{ on: !!item.task.sticky }"
+                  data-tip="拖出桌面置顶便签（点击直接生成，按住拖出主窗可指定位置）"
+                  aria-label="拖出桌面便签"
+                  @pointerdown="onNoteBtnDown($event, item.task.id)"
+                  @pointermove="onNoteBtnMove"
+                  @pointerup="onNoteBtnUp"
+                  @pointercancel="onNoteBtnUp"
+                  @click.stop
+                >
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                    <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.2" />
+                    <path d="M5 6h6M5 8.5h6M5 11h3.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
+                  </svg>
+                </button>
               </div>
             </div>
           </template>
@@ -1502,7 +1607,7 @@ async function reloadAfterFix(): Promise<void> {
                   <div class="tk-title">{{ item.task.title }}</div>
                   <div class="tk-meta">
                     <template v-for="(m, idx) in metaOf(item.task)" :key="idx">
-                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒') }">
+                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒'), stk: m === '桌面便签' }">
                         {{ m }}
                       </span>
                     </template>
@@ -1554,21 +1659,23 @@ async function reloadAfterFix(): Promise<void> {
     >
       <div class="tk-resize" data-tip="拖动调整宽度" @mousedown="startResize"></div>
       <div class="tk-d-head">
+        <span class="tk-d-crumb">清单</span>
+        <span class="tk-d-sep">›</span>
         <span class="nm">{{ detailList?.name }}</span>
-        <Select
-          class="tk-prio"
-          :class="detailTask.priority ? `p${detailTask.priority === 'high' ? 1 : detailTask.priority === 'medium' ? 2 : 3}` : ''"
-          :model-value="detailTask.priority ?? ''"
-          :options="detailPrioOptions"
-          data-tip="优先级：P1 高 / P2 中 / P3 低"
-          @update:model-value="updateTask(detailTask.id, { priority: ($event || null) as TaskPriority | null }, true)"
-        />
         <button class="tk-x" data-tip="关闭详情" @click="tasks.selectedId = null">✕</button>
       </div>
       <div class="tk-d-body">
-        <div class="tk-f tk-f-title">
+        <div class="tk-d-titlerow">
+          <div
+            class="tk-cb"
+            :class="{ on: detailTask.status === 'done' }"
+            data-tip="标记完成"
+            @click="setStatus(detailTask.status === 'done' ? 'todo' : 'done')"
+          ></div>
           <input
+            id="tkFTitle"
             type="text"
+            :class="{ done: detailTask.status === 'done' }"
             :value="detailTask.title"
             placeholder="任务标题"
             @input="onTitleInput"
@@ -1576,168 +1683,201 @@ async function reloadAfterFix(): Promise<void> {
             @keydown.enter="($event.target as HTMLInputElement).blur()"
           />
         </div>
-        <div class="tk-f">
-          <textarea
-            class="tk-note"
-            :value="detailTask.note"
-            placeholder="写任务内容、资料、思路…"
-            @input="onNoteInput"
-          ></textarea>
-        </div>
-        <div class="tk-f">
-          <label>状态</label>
-          <div class="seg">
-            <button
-              v-for="s in [
-                { key: 'todo', label: '未开始' },
-                { key: 'doing', label: '进行中' },
-                { key: 'done', label: '已完成' }
-              ]"
-              :key="s.key"
-              :class="{ on: detailTask.status === s.key }"
-              @click="setStatus(s.key as TaskStatus)"
-            >
-              {{ s.label }}
-            </button>
-          </div>
-        </div>
-        <div class="tk-f">
-          <label>截止日期</label>
-          <DatePicker
-            :model-value="detailTask.due"
-            size="sm"
-            @update:model-value="updateTask(detailTask.id, { due: $event || null }, true)"
-          />
-        </div>
-        <div class="tk-f">
-          <label>开始日期</label>
-          <DatePicker
-            :model-value="detailTask.start"
-            size="sm"
-            @update:model-value="updateTask(detailTask.id, { start: $event || null }, true)"
-          />
-        </div>
-        <div class="tk-f">
-          <label>计划日期</label>
-          <DatePicker
-            :model-value="detailTask.scheduled"
-            size="sm"
-            @update:model-value="updateTask(detailTask.id, { scheduled: $event || null }, true)"
-          />
-        </div>
-        <div class="tk-f">
-          <label>提醒时间</label>
-          <div class="tk-remind-row">
-            <input
-              class="tk-remind"
-              type="datetime-local"
-              :value="detailTask.remindAt ?? ''"
-              @change="onRemindChange"
-            />
-            <button
-              v-if="detailTask.remindAt"
-              class="tk-mini tk-remind-clear"
-              data-tip="取消这条任务的到点提醒"
-              @click="updateTask(detailTask.id, { remindAt: null }, true)"
-            >
-              清除
-            </button>
-          </div>
-        </div>
-        <div class="tk-datehint">
-          开始=最早可做 · 计划=打算做的日子 · 截止=必须完成；「今天」视图会显示截止今天、已逾期、计划今天或开始今天的任务。设了提醒的任务到点会在右下角弹出轻提醒。
-        </div>
-        <div class="tk-f">
-          <label>重复</label>
-          <Select
-            class="tk-repeat-sel"
-            :model-value="detailTask.repeat ?? ''"
-            :options="repeatOptions"
-            data-tip="完成后自动生成下一次；子任务会重置为未完成"
-            @update:model-value="updateTask(detailTask.id, { repeat: ($event || null) as RepeatRule | null }, true)"
-          />
-        </div>
-        <div class="tk-f">
-          <label>前置任务</label>
-          <Select
-            class="tk-block-sel"
-            :model-value="detailTask.blockedBy ?? ''"
-            :options="blockerOptions"
-            data-tip="前置任务完成前，这条任务不能勾选完成"
-            @update:model-value="updateTask(detailTask.id, { blockedBy: $event || null }, true)"
-          />
-        </div>
-        <div class="tk-f">
-          <label>标签</label>
-          <input
-            type="text"
-            :value="detailTask.tags.map((g) => `#${g}`).join(' ')"
-            placeholder="#高数 #复习"
-            @change="onTagsChange"
-          />
-        </div>
-        <div class="tk-f">
-          <label>子任务</label>
-          <div id="tkFSubs">
-            <div v-if="detailTask.subtasks.length">
-              <div
-                v-for="sub in detailTask.subtasks"
-                :key="sub.id"
-                class="tk-sub"
-                :class="{ done: sub.done }"
+
+        <textarea
+          ref="noteEl"
+          class="tk-note"
+          :value="detailTask.note"
+          placeholder="写任务内容、资料、思路…"
+          @input="onNoteInput"
+        ></textarea>
+
+        <div class="tk-d-sec">
+          <div class="tk-d-row">
+            <label>状态</label>
+            <div class="tk-d-status">
+              <button
+                v-for="s in [
+                  { key: 'todo', label: '未开始' },
+                  { key: 'doing', label: '进行中' },
+                  { key: 'done', label: '已完成' }
+                ]"
+                :key="s.key"
+                :class="{ on: detailTask.status === s.key }"
+                @click="setStatus(s.key as TaskStatus)"
               >
-                <div
-                  class="tk-cb"
-                  :class="{ on: sub.done }"
-                  @click="T.toggleSubtask(detailTask.id, sub.id)"
-                ></div>
-                <span class="tx">{{ sub.title }}</span>
-                <button class="tk-x" style="width: 20px; height: 20px; font-size: 12px" @click="removeSubtask(sub.id)">
-                  ×
-                </button>
+                {{ s.label }}
+              </button>
+            </div>
+          </div>
+
+          <div class="tk-d-row">
+            <label>优先级</label>
+            <Select
+              class="tk-prio"
+              :class="detailTask.priority ? `p${detailTask.priority === 'high' ? 1 : detailTask.priority === 'medium' ? 2 : 3}` : ''"
+              :model-value="detailTask.priority ?? ''"
+              :options="detailPrioOptions"
+              data-tip="优先级：P1 高 / P2 中 / P3 低"
+              @update:model-value="updateTask(detailTask.id, { priority: ($event || null) as TaskPriority | null }, true)"
+            />
+          </div>
+
+          <div class="tk-d-row dates">
+            <label data-tip="开始 = 最早可做 · 计划 = 打算做的日子 · 截止 = 必须完成；设了提醒的任务到点会在右下角弹出轻提醒">日期</label>
+            <div class="tk-d-dategrid">
+              <div class="tk-d-date">
+                <span>截止</span>
+                <DatePicker
+                  :model-value="detailTask.due"
+                  size="sm"
+                  @update:model-value="updateTask(detailTask.id, { due: $event || null }, true)"
+                />
+              </div>
+              <div class="tk-d-date">
+                <span>开始</span>
+                <DatePicker
+                  :model-value="detailTask.start"
+                  size="sm"
+                  @update:model-value="updateTask(detailTask.id, { start: $event || null }, true)"
+                />
+              </div>
+              <div class="tk-d-date">
+                <span>计划</span>
+                <DatePicker
+                  :model-value="detailTask.scheduled"
+                  size="sm"
+                  @update:model-value="updateTask(detailTask.id, { scheduled: $event || null }, true)"
+                />
               </div>
             </div>
-            <div v-else style="font-size: 11.5px; color: var(--ink-4); padding: 4px 0">没有子任务</div>
           </div>
-          <input
-            v-if="addingSub"
-            v-model="subDraft"
-            class="tk-rname"
-            style="margin-top: 6px"
-            placeholder="子任务名称，回车确认"
-            @keydown.enter.prevent="addSubtask"
-            @blur="addSubtask"
-          />
-          <button v-else class="tk-mini" @click="addingSub = true">＋ 添加子任务</button>
+
+          <div class="tk-d-row">
+            <label>提醒</label>
+            <div class="tk-remind-row">
+              <input
+                class="tk-remind"
+                type="datetime-local"
+                :value="detailTask.remindAt ?? ''"
+                @change="onRemindChange"
+              />
+              <button
+                v-if="detailTask.remindAt"
+                class="tk-row-btn"
+                data-tip="取消这条任务的到点提醒"
+                @click="updateTask(detailTask.id, { remindAt: null }, true)"
+              >
+                清除
+              </button>
+            </div>
+          </div>
+
+          <div class="tk-d-row">
+            <label>标签</label>
+            <div class="tk-d-tags">
+              <span v-for="g in detailTask.tags" :key="g" class="tk-tag">
+                #{{ g }}
+                <button type="button" data-tip="移除标签" @click="removeTag(g)">×</button>
+              </span>
+              <input
+                type="text"
+                :value="''"
+                :placeholder="detailTask.tags.length ? '添加标签…' : '添加标签，回车确认'"
+                @change="onTagsChange"
+                @keydown.enter="($event.target as HTMLInputElement).blur()"
+              />
+            </div>
+          </div>
         </div>
-        <div class="tk-f">
-          <label>所属目标</label>
-          <Select
-            class="tk-goal-sel"
-            :model-value="detailTask.goal ?? ''"
-            :options="goalSelectOptions"
-            @update:model-value="updateTask(detailTask.id, { goal: $event || null }, true)"
-          />
-        </div>
-        <div class="tk-f">
-          <label>专注记录</label>
-          <div class="tk-focus-row">
-            <span v-if="detailFocus && detailFocus.count" class="tk-focus-txt">
-              已专注 {{ detailFocus.count }} 个番茄 · {{ detailFocus.minutes }} 分钟
+
+        <div class="tk-d-sec">
+          <div class="tk-d-sechead">
+            <label>子任务</label>
+            <span v-if="detailTask.subtasks.length" class="cnt">
+              {{ detailTask.subtasks.filter((s) => s.done).length }}/{{ detailTask.subtasks.length }}
             </span>
-            <span v-else class="tk-focus-txt muted">还没有专注记录</span>
-            <button class="tk-mini" @click="startFocus(detailTask)">开始专注</button>
+          </div>
+          <div v-if="detailTask.subtasks.length">
+            <div
+              v-for="sub in detailTask.subtasks"
+              :key="sub.id"
+              class="tk-sub"
+              :class="{ done: sub.done }"
+            >
+              <div
+                class="tk-cb"
+                :class="{ on: sub.done }"
+                @click="T.toggleSubtask(detailTask.id, sub.id)"
+              ></div>
+              <span class="tx">{{ sub.title }}</span>
+              <button class="tk-x" data-tip="删除子任务" @click="removeSubtask(sub.id)">×</button>
+            </div>
+          </div>
+          <div class="tk-sub-add">
+            <span class="plus">＋</span>
+            <input
+              v-model="subDraft"
+              type="text"
+              placeholder="添加子任务，回车确认"
+              @keydown.enter.prevent="addSubtask"
+              @blur="addSubtask"
+            />
           </div>
         </div>
-        <button
-          v-if="detailTask.archived"
-          class="tk-mini"
-          style="margin-bottom: 10px; align-self: flex-start"
-          @click="T.setArchived(detailTask.id, false)"
-        >
-          取消归档
-        </button>
-        <button class="sbtn danger tk-del-task" @click="deleteSelectedTask">删除任务</button>
+
+        <div class="tk-d-sec">
+          <div class="tk-d-row">
+            <label>重复</label>
+            <Select
+              class="tk-repeat-sel"
+              :model-value="detailTask.repeat ?? ''"
+              :options="repeatOptions"
+              data-tip="完成后自动生成下一次；子任务会重置为未完成"
+              @update:model-value="updateTask(detailTask.id, { repeat: ($event || null) as RepeatRule | null }, true)"
+            />
+          </div>
+          <div class="tk-d-row">
+            <label>前置任务</label>
+            <Select
+              class="tk-block-sel"
+              :model-value="detailTask.blockedBy ?? ''"
+              :options="blockerOptions"
+              data-tip="前置任务完成前，这条任务不能勾选完成"
+              @update:model-value="updateTask(detailTask.id, { blockedBy: $event || null }, true)"
+            />
+          </div>
+          <div class="tk-d-row">
+            <label>所属目标</label>
+            <Select
+              class="tk-goal-sel"
+              :model-value="detailTask.goal ?? ''"
+              :options="goalSelectOptions"
+              @update:model-value="updateTask(detailTask.id, { goal: $event || null }, true)"
+            />
+          </div>
+          <div class="tk-d-row">
+            <label>专注记录</label>
+            <div class="tk-focus-row">
+              <span v-if="detailFocus && detailFocus.count" class="tk-focus-txt">
+                已专注 {{ detailFocus.count }} 个番茄 · {{ detailFocus.minutes }} 分钟
+              </span>
+              <span v-else class="tk-focus-txt muted">还没有专注记录</span>
+              <button class="tk-row-btn" @click="startFocus(detailTask)">开始专注</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="tk-d-foot">
+          <button
+            v-if="detailTask.archived"
+            class="tk-row-btn"
+            @click="T.setArchived(detailTask.id, false)"
+          >
+            取消归档
+          </button>
+          <button class="tk-del-link" @click="deleteSelectedTask">删除任务</button>
+        </div>
       </div>
     </aside>
     <aside v-else class="tk-detail hide"></aside>
@@ -2052,6 +2192,14 @@ async function reloadAfterFix(): Promise<void> {
   </div>
 
   <!-- 撤销提示 -->
+  <div
+    v-if="noteDrag?.ghost"
+    class="tk-note-ghost"
+    :style="{ left: noteDrag.x + 'px', top: noteDrag.y + 'px' }"
+  >
+    <div class="gh-title">{{ T.findTask(noteDrag.id)?.task.title }}</div>
+    <div class="gh-sub">松手即可生成桌面置顶便签</div>
+  </div>
   <div class="tk-toast" :class="{ show: !!toastText }">
     <span>{{ toastText }}</span>
     <b v-if="undoAction" @click="doUndo">撤销</b>

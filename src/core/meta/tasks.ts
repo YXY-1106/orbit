@@ -2,6 +2,7 @@ import { promises as fs } from 'fs'
 import { join } from 'path'
 import { atomicWriteFile } from '../fs/atomicWrite'
 import type {
+  StickyNoteState,
   Subtask,
   Task,
   TaskList,
@@ -105,6 +106,14 @@ function normalizeSubtask(raw: unknown, seen: Set<string>): Subtask | null {
   return { id, title, done: s.done === true }
 }
 
+function normalizeSticky(raw: unknown): StickyNoteState | null {
+  if (!raw || typeof raw !== 'object') return null
+  const s = raw as Record<string, unknown>
+  if (typeof s.x !== 'number' || !Number.isFinite(s.x)) return null
+  if (typeof s.y !== 'number' || !Number.isFinite(s.y)) return null
+  return { x: Math.round(s.x), y: Math.round(s.y), pinned: s.pinned !== false }
+}
+
 function normalizeTask(raw: unknown, seen: Set<string>): Task | null {
   if (!raw || typeof raw !== 'object') return null
   const t = raw as Record<string, unknown>
@@ -152,7 +161,8 @@ function normalizeTask(raw: unknown, seen: Set<string>): Task | null {
     repeat: REPEATS.includes(t.repeat as RepeatRule) ? (t.repeat as RepeatRule) : null,
     archived: t.archived === true,
     blockedBy: typeof t.blockedBy === 'string' && t.blockedBy ? t.blockedBy : null,
-    remindAt: normalizeRemindAt(t.remindAt)
+    remindAt: normalizeRemindAt(t.remindAt),
+    sticky: normalizeSticky(t.sticky)
   }
 }
 

@@ -327,6 +327,32 @@
 .tk-meta .pr{font-weight:600;color:var(--ink-2);letter-spacing:.02em;}
 .tk-meta .over{color:var(--ink);font-weight:600;}
 .tk-meta .rem{color:var(--ink);font-weight:600;}
+.tk-meta .stk{color:var(--ink);font-weight:600;}
+.tk-sticky-btn{
+  flex-shrink:0;width:24px;height:24px;margin-top:-2px;
+  border-radius:6px;display:grid;place-items:center;
+  color:var(--ink-4);background:transparent;
+  opacity:0;transition:opacity .12s,background .12s,color .12s;
+  cursor:grab;touch-action:none;
+}
+.tk-row:hover .tk-sticky-btn,.tk-sticky-btn.on{opacity:1;}
+.tk-sticky-btn:hover{background:var(--active);color:var(--ink);}
+.tk-sticky-btn.on{color:var(--ink-2);}
+.tk-row.locate{animation:tk-locate 1.4s ease;}
+@keyframes tk-locate{
+  0%,100%{box-shadow:none;}
+  20%,70%{box-shadow:0 0 0 2px var(--ink-2),0 0 0 7px var(--line-soft);}
+}
+.tk-note-ghost{
+  position:fixed;z-index:999;pointer-events:none;
+  transform:translate(-50%,-50%) rotate(-1.2deg);
+  width:250px;padding:12px 14px;border-radius:14px;
+  background:var(--paper);border:1px solid var(--line);
+  box-shadow:0 28px 60px -20px rgba(10,15,22,.45),0 10px 22px -12px rgba(10,15,22,.25);
+  color:var(--ink);
+}
+.tk-note-ghost .gh-title{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tk-note-ghost .gh-sub{font-size:10.5px;color:var(--ink-3);margin-top:4px;}
 
 .tk-empty{
   padding:56px 20px;text-align:center;
@@ -438,85 +464,178 @@
 .tk-resize:hover::after,.tk-resize.on::after{opacity:1;background:var(--ink-3);}
 body.tk-resizing{cursor:col-resize;user-select:none;}
 
+/* 头部只放上下文（清单 › 名称）和关闭 */
 .tk-d-head{
   height:44px;flex-shrink:0;
-  display:flex;align-items:center;gap:8px;
+  display:flex;align-items:center;gap:6px;
   padding:0 10px 0 14px;
   border-bottom:1px solid var(--line-soft);
   font-size:12px;color:var(--ink-3);
 }
+.tk-d-head .tk-d-crumb{flex-shrink:0;font-size:11.5px;color:var(--ink-3);}
+.tk-d-head .tk-d-sep{flex-shrink:0;font-size:11px;color:var(--ink-4);}
 .tk-d-head .nm{
-  flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-family:var(--font-mono);font-size:10.5px;
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:12px;font-weight:500;color:var(--ink-2);
 }
-/* 优先级小选择器：挤在标题栏里，不再单独占一行 */
-.tk-prio{
-  flex-shrink:0;width:44px;height:22px;
-  border:1px solid var(--line);border-radius:5px;
-  background:var(--paper);color:var(--ink-3);
-  font-family:var(--font-mono);font-size:10px;letter-spacing:.02em;
-  text-align:center;text-align-last:center;
-  cursor:pointer;outline:none;
-  appearance:none;-webkit-appearance:none;
-  transition:border-color .14s,color .14s;
-}
-.tk-prio:hover{border-color:var(--ink-3);color:var(--ink);}
-.tk-prio.p1{border-color:var(--ink);color:var(--ink);font-weight:600;}
-.tk-prio.p2{color:var(--ink-2);}
-.tk-prio.p3{color:var(--ink-4);}
 .tk-x{
   width:26px;height:26px;border:none;background:transparent;
   border-radius:5px;color:var(--ink-4);cursor:pointer;font-size:14px;
   display:flex;align-items:center;justify-content:center;
+  flex-shrink:0;
 }
 .tk-x:hover{background:var(--line-soft);color:var(--ink);}
 
-.tk-d-body{flex:1;overflow:auto;padding:14px 14px 24px;}
+.tk-d-body{
+  flex:1;overflow:auto;
+  padding:16px 14px 24px;
+  display:flex;flex-direction:column;gap:12px;
+}
 .tk-d-body::-webkit-scrollbar{width:8px;}
 .tk-d-body::-webkit-scrollbar-thumb{background:var(--line);border-radius:8px;border:2px solid var(--paper);}
 
-.tk-f{margin-bottom:14px;}
-.tk-f > label{
-  display:block;
-  font-family:var(--font-mono);font-size:9.5px;letter-spacing:.1em;
-  text-transform:uppercase;color:var(--ink-4);
-  margin-bottom:6px;
+/* 标题行：完成勾选 + 标题（就地编辑，悬停才显边框，同目标详情标题） */
+.tk-d-titlerow{display:flex;align-items:flex-start;gap:8px;}
+.tk-d-titlerow .tk-cb{width:16px;height:16px;margin-top:4px;}
+#tkFTitle{
+  flex:1;min-width:0;margin-left:-6px;
+  border:1px solid transparent;outline:none;border-radius:6px;background:transparent;
+  padding:2px 6px;
+  font-family:var(--font-sans);font-size:17px;font-weight:600;line-height:1.45;
+  color:var(--ink);transition:border-color .14s,box-shadow .14s;
 }
-.tk-f input[type=text],.tk-f input[type=number],.tk-f textarea,.tk-f select{
-  width:100%;height:34px;
-  border:1px solid var(--line);border-radius:6px;
-  background:var(--paper);padding:0 9px;
-  font-family:var(--font-sans);font-size:12.5px;color:var(--ink);
-  outline:none;transition:border-color .15s;
-}
-.tk-f textarea{height:76px;padding:8px 9px;line-height:1.65;resize:vertical;}
-.tk-f input:focus,.tk-f textarea:focus,.tk-f select:focus{border-color:var(--ink-3);}
-/* 标题 + 任务内容：占详情面板的主要篇幅 */
-.tk-f-title{margin-bottom:10px;}
-.tk-f.tk-f-title input[type=text]{
-  height:38px;padding:0 11px;font-size:14.5px;font-weight:500;
-  border-color:transparent;background:transparent;
-}
-.tk-f.tk-f-title input[type=text]:hover{background:var(--hover);}
-.tk-f.tk-f-title input[type=text]:focus{background:var(--paper);border-color:var(--ink-3);}
-.tk-f textarea.tk-note{
-  height:180px;min-height:120px;
-  padding:10px 11px;line-height:1.75;font-size:12.5px;
-  resize:vertical;
-}
-.tk-del-task{margin-top:6px;}
-.tk-f .seg{width:100%;}
-.tk-f .seg button{flex:1;font-size:11.5px;}
+#tkFTitle:hover{border-color:var(--line);}
+#tkFTitle:focus{border-color:var(--ink-3);box-shadow:0 0 0 3px var(--line-soft);}
+#tkFTitle.done{color:var(--ink-3);text-decoration:line-through;}
+#tkFTitle::placeholder{color:var(--ink-4);font-weight:400;}
 
+/* 备注：同目标详情的备注框，悬停/聚焦才显边框，随内容长高 */
+.tk-note{
+  display:block;width:calc(100% + 20px);min-height:64px;margin-left:-10px;
+  border:1px solid transparent;border-radius:6px;background:transparent;
+  padding:8px 10px;
+  font-family:var(--font-sans);font-size:13px;line-height:1.8;color:var(--ink-2);
+  outline:none;resize:none;overflow:hidden;
+  transition:border-color .14s,background .14s;
+}
+.tk-note:hover{border-color:var(--line);}
+.tk-note:focus{border-color:var(--ink-3);background:var(--paper);}
+.tk-note::placeholder{color:var(--ink-3);}
+
+/* 属性区：平铺定义列表，细线分隔，不做卡片 */
+.tk-d-sec{border-top:1px solid var(--line-soft);}
+.tk-d-row{
+  display:flex;align-items:center;gap:10px;
+  padding:9px 0;border-bottom:1px solid var(--line-soft);
+}
+.tk-d-row:last-child{border-bottom:none;}
+.tk-d-row > label{
+  width:48px;flex-shrink:0;
+  font-size:11.5px;color:var(--ink-3);line-height:1.4;
+}
+.tk-d-row.dates{align-items:flex-start;}
+.tk-d-row.dates > label{padding-top:16px;}
+
+/* 状态：方形分段按钮，与工具栏 .eb-btn / .seg 同一套语言 */
+.tk-d-status{display:flex;flex-wrap:wrap;gap:6px;}
+.tk-d-status button{
+  height:26px;padding:0 10px;
+  border:1px solid var(--line);border-radius:6px;
+  background:var(--paper);color:var(--ink-3);
+  font-family:var(--font-sans);font-size:11.5px;cursor:pointer;
+  transition:background .14s,border-color .14s,color .14s;
+}
+.tk-d-status button:hover{border-color:var(--ink-3);color:var(--ink);}
+.tk-d-status button.on{
+  background:var(--active);border-color:var(--line);
+  color:var(--ink);font-weight:600;
+}
+
+/* 行内下拉：复用全站 Select 组件，压到详情行的尺寸（带 .sel 提高优先级，盖过组件 scoped 样式） */
+.tk-d-row .sel{min-width:0;max-width:100%;}
+.tk-d-row .sel .sel-btn{min-width:96px;max-width:100%;height:28px;padding:0 9px 0 10px;font-size:12px;}
+.tk-d-body .tk-prio.p1 .sel-btn{border-color:var(--ink);color:var(--ink);font-weight:600;}
+.tk-d-body .tk-prio.p2 .sel-btn{color:var(--ink-2);}
+.tk-d-body .tk-prio.p3 .sel-btn{color:var(--ink-3);}
+
+/* 日期：三列并排，紧凑日历按钮（隐藏图标腾出宽度） */
+.tk-d-dategrid{
+  flex:1;min-width:0;
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
+}
+.tk-d-date{display:flex;flex-direction:column;gap:4px;min-width:0;}
+.tk-d-date span{font-size:11px;color:var(--ink-3);line-height:1.2;}
+.tk-d-date .dp .dp-btn.sm{height:28px;padding:0 6px;font-family:var(--font-mono);font-size:11px;gap:0;}
+.tk-d-date .dp .dp-ico{display:none;}
+
+/* 标签：同列表行的 tag 样式（浅灰底小方块），可点 × 移除 */
+.tk-d-tags{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:5px;}
+.tk-tag{
+  display:inline-flex;align-items:center;gap:2px;
+  height:22px;padding:0 3px 0 7px;border-radius:4px;
+  background:var(--line-soft);color:var(--ink-2);font-size:11px;line-height:1;
+}
+.tk-tag button{
+  width:15px;height:15px;border:none;background:transparent;border-radius:3px;
+  color:var(--ink-3);font-size:12px;line-height:1;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.tk-tag button:hover{background:var(--line);color:var(--ink);}
+.tk-d-tags input{
+  flex:1;min-width:76px;height:24px;
+  border:none;outline:none;background:transparent;
+  font-family:var(--font-sans);font-size:12px;color:var(--ink);
+}
+.tk-d-tags input::placeholder{color:var(--ink-4);}
+
+/* 行内小按钮：清除提醒 / 开始专注 / 取消归档 */
+.tk-row-btn{
+  height:26px;flex-shrink:0;padding:0 10px;
+  border:1px solid var(--line);border-radius:6px;
+  background:var(--paper);color:var(--ink-3);
+  font-family:var(--font-sans);font-size:11.5px;cursor:pointer;
+  transition:all .14s;
+}
+.tk-row-btn:hover{border-color:var(--ink-3);color:var(--ink);}
+
+/* 子任务：分组标题（同列表分组 .tk-gh 的细线尾）+ 列表 + 行内新增 */
+.tk-d-sechead{display:flex;align-items:center;gap:8px;padding:12px 0 4px;}
+.tk-d-sechead label{font-size:12px;font-weight:600;color:var(--ink-2);}
+.tk-d-sechead .cnt{font-family:var(--font-mono);font-size:10px;font-weight:400;color:var(--ink-4);}
+.tk-d-sechead::after{content:"";flex:1;height:1px;background:var(--line-soft);}
 .tk-sub{
   display:flex;align-items:center;gap:8px;
-  padding:6px 0;border-bottom:1px solid var(--line-soft);
+  padding:7px 0;border-bottom:1px solid var(--line-soft);
   font-size:12.5px;color:var(--ink-2);
 }
 .tk-sub:last-child{border-bottom:none;}
 .tk-sub .tk-cb{width:14px;height:14px;margin-top:0;}
 .tk-sub .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .tk-sub.done .tx{color:var(--ink-3);text-decoration:line-through;}
+.tk-sub .tk-x{width:20px;height:20px;font-size:12px;}
+.tk-sub-add{display:flex;align-items:center;gap:6px;padding:7px 0 4px;color:var(--ink-3);}
+.tk-sub-add .plus{font-size:14px;line-height:1;flex-shrink:0;}
+.tk-sub-add input{
+  flex:1;min-width:0;height:26px;border:none;outline:none;background:transparent;
+  font-family:var(--font-sans);font-size:12.5px;color:var(--ink);
+}
+.tk-sub-add input::placeholder{color:var(--ink-4);}
+.tk-sub-add:focus-within .plus{color:var(--ink);}
+
+/* 删除：退到最底部的灰色文字链，悬停才显红 */
+.tk-d-foot{
+  margin-top:auto;padding-top:12px;
+  border-top:1px solid var(--line-soft);
+  display:flex;align-items:center;gap:14px;
+}
+.tk-del-link{
+  border:none;background:transparent;padding:4px 0;
+  font-family:var(--font-sans);font-size:12px;color:var(--ink-3);cursor:pointer;
+  transition:color .14s;
+}
+.tk-del-link:hover{color:var(--danger);}
+
+/* 待安排列表里的「今天 / 明天」等虚线小按钮 */
 .tk-mini{
   margin-top:6px;height:28px;padding:0 9px;
   border:1px dashed var(--line);border-radius:6px;
@@ -525,12 +644,6 @@ body.tk-resizing{cursor:col-resize;user-select:none;}
   transition:all .14s;
 }
 .tk-mini:hover{border-color:var(--ink-3);color:var(--ink);}
-
-.tk-ro{
-  font-size:12px;color:var(--ink-4);
-  border:1px dashed var(--line);border-radius:6px;
-  padding:9px 10px;
-}
 
 /* 右键菜单（复用 .ctx 外观，单独一个实例） */
 .tk-ctx{
@@ -593,23 +706,17 @@ body.tk-resizing{cursor:col-resize;user-select:none;}
 }
 .tk-done-more:hover{border-color:var(--ink-3);color:var(--ink);background:var(--hover);}
 
-.tk-remind-row{display:flex;align-items:center;gap:8px;}
-.tk-f input[type=datetime-local]{
-  width:100%;height:34px;
+.tk-remind-row{display:flex;align-items:center;gap:8px;flex:1;min-width:0;}
+.tk-d-row input[type=datetime-local]{
+  flex:1;min-width:0;width:100%;height:28px;
   border:1px solid var(--line);border-radius:6px;
-  background:var(--paper);padding:0 9px;
-  font-family:var(--font-sans);font-size:12.5px;color:var(--ink);
+  background:var(--paper);padding:0 8px;
+  font-family:var(--font-mono);font-size:11px;color:var(--ink);
   outline:none;transition:border-color .15s;color-scheme:light;
 }
-:root[data-theme="dark"] .tk-f input[type=datetime-local]{color-scheme:dark;}
-.tk-f input[type=datetime-local]:focus{border-color:var(--ink-3);}
-.tk-remind-clear{margin-top:0;flex-shrink:0;height:34px;}
-
-.tk-datehint{
-  margin:-4px 0 2px;
-  font-size:11px;line-height:1.6;color:var(--ink-4);
-}
-.tk-focus-row{display:flex;align-items:center;gap:10px;justify-content:space-between;}
+:root[data-theme="dark"] .tk-d-row input[type=datetime-local]{color-scheme:dark;}
+.tk-d-row input[type=datetime-local]:focus{border-color:var(--ink-3);}
+.tk-focus-row{display:flex;align-items:center;gap:10px;justify-content:space-between;flex:1;min-width:0;}
 .tk-focus-txt{font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums;}
 .tk-focus-txt.muted{color:var(--ink-4);}
 

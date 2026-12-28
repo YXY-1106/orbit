@@ -245,6 +245,8 @@ export function snoozeTaskReminder(rawPayload: unknown, minutesRaw: unknown): vo
   const payload = parsePayload(rawPayload)
   if (!payload) return
   const minutes = Math.max(1, Math.min(120, Number(minutesRaw) || DEFAULT_SNOOZE_MIN))
+  // 先把这次的提醒时刻记为已触发：否则 15 秒一次的扫描看到任务仍带过去的 remindAt，会立刻再弹一遍
+  taskFired.add(remindKey(payload))
   activeReminders.delete(remindKey(payload))
   clearSnooze(payload.taskId)
   const t = setTimeout(() => {

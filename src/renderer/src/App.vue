@@ -19,6 +19,7 @@ import TaskReminderToast from './components/TaskReminderToast.vue'
 import UpdateToast from './components/UpdateToast.vue'
 import CheckinAlertWindow from './components/CheckinAlertWindow.vue'
 import QuickCapture from './components/QuickCapture.vue'
+import StickyNoteView from './components/StickyNoteView.vue'
 import { loadPomodoro, handlePipAction, flushPomodoro, setMode } from './stores/pomodoro'
 import {
   applyWorkspaceConfig,
@@ -73,6 +74,14 @@ const detachedNote = (() => {
   }
 })()
 const isDetached = !!detachedNote
+/** 桌面置顶便签窗口：#sticky=<taskId>，只挂一张便签，不跑主界面流程 */
+const stickyTaskId = (() => {
+  if (typeof window === 'undefined') return null
+  const match = /^#sticky=(.+)$/.exec(window.location.hash)
+  if (!match) return null
+  try { return decodeURIComponent(match[1]) } catch { return match[1] }
+})()
+const isSticky = !!stickyTaskId
 
 /**
  * 小窗和主窗口共用同一份样式表：给小窗的 <html> 打个标记，
@@ -131,13 +140,7 @@ onMounted(async () => {
     })
   }
 
-  if (isPip || isFull || isAlert || isQuick) {
-    // 这几个窗口不跑工作区流程，别让它们也顶着一层加载遮罩
-    endWorkspaceLoading()
-    return
-  }
-
-  // 主题：启动即按已保存设置应用，并跟随设置变更即时切换（独立笔记窗口同样生效）
+  // 主题：所有窗口（含便签 / 小窗）启动即按已保存设置应用，并跟随设置变更即时切换
   try {
     const saved = await window.orbit.settings.get()
     applyTheme(saved.theme)
@@ -145,6 +148,12 @@ onMounted(async () => {
     // 读设置失败按浅色启动，不阻断流程
   }
   offSettings = window.orbit.settings.onChanged((s) => applyTheme(s.theme))
+
+  if (isPip || isFull || isAlert || isQuick || isSticky) {
+    // 这几个窗口不跑工作区流程，别让它们也顶着一层加载遮罩
+    endWorkspaceLoading()
+    return
+  }
 
   // 快捷键引擎：主窗口与独立笔记窗口都接，小窗 / 全屏不接管键盘
   startKeymap()
@@ -250,7 +259,7 @@ onMounted(async () => {
     endWorkspaceLoading()
     // 告诉主进程「界面已就绪」：早于挂载到达的「打开方式」文件会在这之后补发。
     // 独立笔记窗口不接「打开方式」，别让它把排队的文件领走
-    if (!isDetached) window.orbit.app.ready()
+    if (!isDetached && !isSticky) window.orbit.app.ready()
   }
 })
 
@@ -771,6 +780,9 @@ function endResize() {
 
   <!-- 全局快速收集窗口：只挂一行输入框 -->
   <QuickCapture v-else-if="isQuick" />
+
+  <!-- 桌面置顶便签：独立无边框浮窗，与主清单实时双向同步 -->
+  <StickyNoteView v-else-if="isSticky && stickyTaskId" :task-id="stickyTaskId" />
 
   <template v-else>
     <!-- 主窗口里的确认浮层：工作区内点「预览」或目标页触发时用 -->

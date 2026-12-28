@@ -52,6 +52,12 @@ import {
   stopTaskReminderScheduler
 } from './taskReminder'
 import { registerQuickCapture } from './quickCapture'
+import {
+  closeAllStickyNotes,
+  registerStickyIpc,
+  setStickyMainWindow,
+  syncStickyThemes
+} from './stickyNote'
 import { registerPomodoroIpc } from './pomodoro'
 import { applyUpdateSettings, initAutoUpdate } from './autoUpdate'
 import { createTray, destroyTray, hasTray, updateTraySummary } from './tray'
@@ -349,11 +355,14 @@ app.whenReady().then(() => {
   setStartupFileHook(openStartupFile)
   setOpenFileSink(deliverOpenFile)
   registerIpc()
+  registerStickyIpc()
   installApplicationMenu()
   registerDevToolsShortcut()
   // 缩放要在建窗口之前挂好监听，新窗口首帧就带上用户上次的档位
   initZoom()
   win = createWindow()
+  setStickyMainWindow(win)
+  win.on('closed', () => setStickyMainWindow(null))
 
   // 启动时按配置对齐系统启动项：用户可能在系统设置里手动改过，
   // 开发模式下保存的自启配置也要等打包后第一次启动才真正生效。
@@ -508,6 +517,7 @@ app.on('before-quit', () => {
   stopCheckinScheduler()
   stopTaskReminderScheduler()
   closeAlertWindow()
+  closeAllStickyNotes()
   globalShortcut.unregisterAll()
 })
 
@@ -673,6 +683,8 @@ function registerIpc() {
     if (patch && 'taskReminder' in patch) refreshTaskReminderSchedule()
     // 自动更新开关改动后重排定时器，并同步「退出时自动安装」策略
     if (patch && 'update' in patch) applyUpdateSettings()
+    // 便签窗底色跟随主题，避免圆角处露出与卡片不一致的方块
+    syncStickyThemes()
     // 所有窗口（含拖出的独立笔记窗口）都要立刻拿到新设置：主题、快捷键等改完即生效
     for (const w of BrowserWindow.getAllWindows()) {
       if (!w.isDestroyed()) w.webContents.send('settings:changed', next)
