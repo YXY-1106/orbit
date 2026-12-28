@@ -65,9 +65,20 @@ import { registerPdfjsProtocol } from './pdfjsAssets'
 
 let win: BrowserWindow | null = null
 
-// Windows 上系统通知必须绑定 AppUserModelID，否则打包前后都可能出现通知不弹或归到 PowerShell 名下。
-// 必须在 app ready 之前设置。
-if (process.platform === 'win32') app.setAppUserModelId('com.orbit.study.workbench')
+/**
+ * Windows 上系统通知与任务栏图标都按 AppUserModelID 归属到应用，必须在 app ready 之前设置。
+ *
+ * - 打包版必须与 package.json 的 build.appId 完全一致：electron-builder 写进开始菜单 / 桌面
+ *   快捷方式的 AUMID 就是这个值。不一致时任务栏找不到对应快捷方式，会忽略窗口自己的 icon，
+ *   回落到 Electron 默认图标（通知也会归错应用）。
+ * - 开发模式跑的是 node_modules 里的 electron.exe，没有任何快捷方式带这个 AUMID；
+ *   设了反而会让任务栏回落到 electron.exe 的默认图标，所以只在打包版设置，
+ *   开发模式交给 BrowserWindow 的 icon 选项。
+ */
+const APP_USER_MODEL_ID = 'com.orbit.workspace'
+if (process.platform === 'win32' && app.isPackaged) {
+  app.setAppUserModelId(APP_USER_MODEL_ID)
+}
 
 /**
  * 倒数日备注提示框：一个独立的置顶小窗口。
