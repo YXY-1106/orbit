@@ -43,7 +43,7 @@ import {
   useKeyCommand
 } from './composables/useKeymap'
 import { applyDefaultMode, notes, openNote, resetNotes } from './stores/notes'
-import { flushPersist as flushTasksPersist } from './stores/tasks'
+import { flushPersist as flushTasksPersist, tasks as taskStore } from './stores/tasks'
 import type { OpenFileRequest, OpenWorkspaceResult } from '../../shared/types'
 import type { KeybindingAction } from '../../shared/keybindings'
 
@@ -74,14 +74,8 @@ const detachedNote = (() => {
   }
 })()
 const isDetached = !!detachedNote
-/** 桌面置顶便签窗口：#sticky=<taskId>，只挂一张便签，不跑主界面流程 */
-const stickyTaskId = (() => {
-  if (typeof window === 'undefined') return null
-  const match = /^#sticky=(.+)$/.exec(window.location.hash)
-  if (!match) return null
-  try { return decodeURIComponent(match[1]) } catch { return match[1] }
-})()
-const isSticky = !!stickyTaskId
+/** 桌面置顶便签窗口：#sticky（兼容旧 #sticky=<taskId>），只挂一张便签，不跑主界面流程 */
+const isSticky = typeof window !== 'undefined' && /^#sticky(?:=|$)/.test(window.location.hash)
 
 /**
  * 小窗和主窗口共用同一份样式表：给小窗的 <html> 打个标记，
@@ -118,6 +112,9 @@ let offConfig: (() => void) | null = null
 let offPipAction: (() => void) | null = null
 let offOpenFile: (() => void) | null = null
 let offSettings: (() => void) | null = null
+let offStickyLocate: (() => void) | null = null
+let offStickyLocateMany: (() => void) | null = null
+let offStickyPick: (() => void) | null = null
 
 /** 把主题写到根元素上：CSS 变量在 tokens.css 里按 data-theme 切换 */
 function applyTheme(theme: string): void {
@@ -157,6 +154,24 @@ onMounted(async () => {
 
   // 快捷键引擎：主窗口与独立笔记窗口都接，小窗 / 全屏不接管键盘
   startKeymap()
+
+  // 桌面便签发来的定位 / 去清单选择：主窗口负责切到清单页，清单页消费请求做高亮 / 闪烁
+  if (!isDetached) {
+    offStickyLocate = window.orbit.sticky.onLocate((taskId) => {
+      taskStore.locateIds = [taskId]
+      taskStore.locateAt += 1
+      handleNavigate('tasks')
+    })
+    offStickyLocateMany = window.orbit.sticky.onLocateMany((ids) => {
+      taskStore.locateIds = [...ids]
+      taskStore.locateAt += 1
+      handleNavigate('tasks')
+    })
+    offStickyPick = window.orbit.sticky.onPick(() => {
+      taskStore.pickPulseAt = Date.now()
+      handleNavigate('tasks')
+    })
+  }
 
   // 字号滚轮挂在 capture 阶段，避免 CodeMirror / 列表先把事件吃掉；
   // passive: false 才能 preventDefault，挡掉 Chromium 自带的 Ctrl+滚轮页面缩放。
@@ -270,6 +285,9 @@ onUnmounted(() => {
   offPipAction?.()
   offOpenFile?.()
   offSettings?.()
+  offStickyLocate?.()
+  offStickyLocateMany?.()
+  offStickyPick?.()
   document.removeEventListener('wheel', onFontWheel, { capture: true })
   if (zoomHintTimer) clearTimeout(zoomHintTimer)
   stopSearchIndexTracking()
@@ -782,7 +800,7 @@ function endResize() {
   <QuickCapture v-else-if="isQuick" />
 
   <!-- 桌面置顶便签：独立无边框浮窗，与主清单实时双向同步 -->
-  <StickyNoteView v-else-if="isSticky && stickyTaskId" :task-id="stickyTaskId" />
+  <StickyNoteView v-else-if="isSticky" />
 
   <template v-else>
     <!-- 主窗口里的确认浮层：工作区内点「预览」或目标页触发时用 -->

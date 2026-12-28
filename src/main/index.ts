@@ -496,7 +496,14 @@ function createWindow(): BrowserWindow {
 
   w.on('minimize', hideTipWindow)
   w.on('hide', hideTipWindow)
-  w.on('closed', destroyTipWindow)
+  w.on('closed', () => {
+    destroyTipWindow()
+    // 主窗口真正关闭（「关闭窗口时 = 退出应用」，或选最小化到托盘但托盘没建起来）：
+    // 整个应用跟着退出。桌面便签是独立浮窗，只靠 window-all-closed 等不到它——
+    // 它开着时主窗口关了该事件不会触发，应用会变成只剩一张便签的"幽灵进程"。
+    // 便签的 open 状态由 before-quit → closeAllStickyNotes() 静默保留，下次启动照常恢复。
+    if (!isQuitting && process.platform !== 'darwin') quitApp()
+  })
 
   /**
    * 最大化用系统原生 win.maximize()：拖动标题栏时的"还原 + 跟手"由 Windows 处理。

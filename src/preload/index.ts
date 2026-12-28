@@ -27,6 +27,7 @@ import type {
   SearchHit,
   RecentWorkspace,
   SessionSnapshot,
+  StickyNoteFile,
   TaskReminderPayload,
   TaskTrashEntry,
   UpdateSettings,
@@ -476,27 +477,55 @@ const api = {
     }
   },
 
-  /** 桌面置顶便签：独立无边框浮窗，与主清单共用同一份 meta/tasks.json */
+  /** 独立桌面置顶便签：一个工作区一张便签，与主清单共用同一份 meta/tasks.json */
   sticky: {
-    open: (taskId: string, x?: number, y?: number): Promise<boolean> =>
-      ipcRenderer.invoke('sticky:open', taskId, x, y),
-    close: (taskId: string): void => ipcRenderer.send('sticky:close', taskId),
-    isOpen: (taskId: string): Promise<boolean> => ipcRenderer.invoke('sticky:isOpen', taskId),
-    moveBegin: (taskId: string): Promise<boolean> =>
-      ipcRenderer.invoke('sticky:moveBegin', taskId),
-    moveTick: (taskId: string): Promise<boolean> => ipcRenderer.invoke('sticky:moveTick', taskId),
-    moveEnd: (taskId: string): Promise<void> => ipcRenderer.invoke('sticky:moveEnd', taskId),
+    open: (x?: number, y?: number): Promise<boolean> =>
+      ipcRenderer.invoke('sticky:open', x, y),
+    close: (): void => ipcRenderer.send('sticky:close'),
+    isOpen: (): Promise<boolean> => ipcRenderer.invoke('sticky:isOpen'),
+    load: (): Promise<StickyNoteFile> => ipcRenderer.invoke('sticky:load'),
+    update: (patch: Partial<StickyNoteFile>): Promise<StickyNoteFile> =>
+      ipcRenderer.invoke('sticky:update', patch),
+    moveBegin: (): Promise<boolean> => ipcRenderer.invoke('sticky:moveBegin'),
+    moveTick: (): Promise<boolean> => ipcRenderer.invoke('sticky:moveTick'),
+    moveEnd: (): Promise<void> => ipcRenderer.invoke('sticky:moveEnd'),
     resize: (height: number): void => ipcRenderer.send('sticky:resize', height),
-    setPinned: (taskId: string, pinned: boolean): Promise<void> =>
-      ipcRenderer.invoke('sticky:setPinned', taskId, pinned),
+    setPinned: (pinned: boolean): Promise<void> =>
+      ipcRenderer.invoke('sticky:setPinned', pinned),
     locate: (taskId: string): void => ipcRenderer.send('sticky:locate', taskId),
-    archive: (taskId: string): void => ipcRenderer.send('sticky:archive', taskId),
+    locateMany: (taskIds: string[]): void => ipcRenderer.send('sticky:locateMany', taskIds),
+    pickInList: (): void => ipcRenderer.send('sticky:pick'),
+    dissolved: (count: number): void => ipcRenderer.send('sticky:dissolved', count),
     focusMain: (): void => ipcRenderer.send('sticky:focusMain'),
-    /** 主窗口收到「在清单中定位」时触发 */
+    /** 便签状态变化（标题 / 置顶 / 已选任务 / 展开状态）广播 */
+    onChanged: (cb: (file: StickyNoteFile) => void): (() => void) => {
+      const handler = (_e: unknown, file: StickyNoteFile) => cb(file)
+      ipcRenderer.on('sticky:changed', handler)
+      return () => ipcRenderer.removeListener('sticky:changed', handler)
+    },
+    /** 主窗口收到「在清单中定位单条任务」时触发 */
     onLocate: (cb: (taskId: string) => void): (() => void) => {
       const handler = (_e: unknown, taskId: string) => cb(taskId)
       ipcRenderer.on('sticky:locate', handler)
       return () => ipcRenderer.removeListener('sticky:locate', handler)
+    },
+    /** 主窗口收到「在清单中查看全部便签任务」时触发 */
+    onLocateMany: (cb: (taskIds: string[]) => void): (() => void) => {
+      const handler = (_e: unknown, taskIds: string[]) => cb(taskIds)
+      ipcRenderer.on('sticky:locateMany', handler)
+      return () => ipcRenderer.removeListener('sticky:locateMany', handler)
+    },
+    /** 主窗口收到「去清单选择」时触发 */
+    onPick: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('sticky:pick', handler)
+      return () => ipcRenderer.removeListener('sticky:pick', handler)
+    },
+    /** 主窗口收到「便签全部完成并收起」时触发 */
+    onAllDone: (cb: (count: number) => void): (() => void) => {
+      const handler = (_e: unknown, count: number) => cb(count)
+      ipcRenderer.on('sticky:allDone', handler)
+      return () => ipcRenderer.removeListener('sticky:allDone', handler)
     }
   },
 

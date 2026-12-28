@@ -527,7 +527,36 @@ export interface Subtask {
   done: boolean
 }
 
-/** 任务拖出到桌面后的置顶便签状态：位置与置顶开关，随任务一起落盘 */
+/**
+ * 独立桌面便签：一个工作区只有一张便签（meta/sticky.json）。
+ * 便签不绑定某条任务，而是由用户从各清单里挑选任务放进来；
+ * 位置、置顶、标题、已选任务与展开状态都随工作区落盘。
+ */
+export interface StickyNoteFile {
+  version: number
+  /** 便签标题，默认「桌面便签」，可双击重命名 */
+  title: string
+  /** true = 始终置顶；false = 留在桌面但会被其他窗口遮挡 */
+  pinned: boolean
+  /** 便签窗口左上角屏幕坐标；null 表示使用默认位置 */
+  x: number | null
+  y: number | null
+  /** 已选任务 id（按加入顺序）；任务被删除 / 归档时自动忽略 */
+  taskIds: string[]
+  /** 便签窗口是否展开；收起后已选任务保留 */
+  open: boolean
+  /** 便签背景色 #rrggbb；null 表示跟随应用主题 */
+  bgColor: string | null
+  /** 整体不透明度 0.35-1；下限保证不会完全透明不可见 */
+  opacity: number
+  /** 简洁模式：只显示任务列表，头部与底部隐藏，鼠标悬停时才浮现 */
+  compact: boolean
+}
+
+/**
+ * @deprecated 旧版「每条任务一张便签」的状态，仅用于读取老工作区时迁移到 StickyNoteFile。
+ * 新版本不再写入该字段。
+ */
 export interface StickyNoteState {
   /** 便签左上角屏幕坐标 */
   x: number

@@ -19,6 +19,7 @@ import { setSessionRoot } from './session'
 import { cleanupTrash } from './notes'
 import { isSelfWrite } from './writeTrack'
 import { notifyExternalTasksChange } from './tasks'
+import { onWorkspaceOpened as onStickyWorkspaceOpened } from './stickyNote'
 import type {
   ExternalNoteChange,
   OpenFileRequest,
@@ -227,6 +228,8 @@ export async function openWorkspace(rootRaw: string, claim: boolean): Promise<Op
   setSessionRoot(root)
   startWatcher(root)
   scheduleTrashCleanup(root)
+  // 桌面便签属于工作区：关掉旧工作区的便签窗，按新工作区保存的状态决定是否恢复展开
+  void onStickyWorkspaceOpened()
   // 全文索引排到本次 IPC 回复之后：让 saveSettings 和 workspace:open/startup 的回包
   // 先用完事件循环，再开始分片建索引，否则启动那一下仍会被索引的读盘挤慢。
   // 索引重建内部按批 setImmediate 让出，期间搜索/反链由 search:ready 广播驱动刷新。

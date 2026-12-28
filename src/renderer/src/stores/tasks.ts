@@ -116,7 +116,12 @@ export const tasks = reactive({
   collapsed: prefs.collapsed,
   renaming: null as string | null,
   selectedId: null as string | null,
-  detailWidth: prefs.detailWidth
+  detailWidth: prefs.detailWidth,
+  /** 桌面便签发来的「在清单中定位 / 高亮」请求：App 写入，清单页消费 */
+  locateIds: [] as string[],
+  locateAt: 0,
+  /** 桌面便签「去清单选择」：清单页据此让行尾便签开关闪一下 */
+  pickPulseAt: 0
 })
 
 /* ------------------------------------------------------------------
@@ -254,6 +259,9 @@ export function resetTasks(): void {
   tasks.trashLoaded = false
   tasks.showArchived = false
   tasks.openSubs = {}
+  tasks.locateIds = []
+  tasks.locateAt = 0
+  tasks.pickPulseAt = 0
   lastGoodTitles.clear()
 }
 

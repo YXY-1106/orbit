@@ -12,7 +12,6 @@ import {
 import { getSessionRoot, hasSessionRoot } from './session'
 import { rememberWrite } from './writeTrack'
 import type {
-  StickyNoteState,
   TaskTrashEntry,
   TasksFile,
   TasksLoadResult
@@ -54,39 +53,6 @@ export async function notifyExternalTasksChange(root: string): Promise<void> {
   const res = await readTasksSafe(root)
   if (res.corrupted) return
   broadcast(res.file)
-  tasksChangedHook?.(root)
-}
-
-/**
- * 更新某条任务的桌面便签位置 / 置顶状态（由便签窗口拖动、切换置顶时调用）。
- * 直接以磁盘为基准改这一个字段并广播，避免便签窗与主窗口各自持有一份内存互相覆盖。
- */
-export async function patchTaskSticky(
-  taskId: string,
-  patch: Partial<StickyNoteState> | null
-): Promise<void> {
-  if (!hasSessionRoot()) return
-  const root = getSessionRoot()
-  if (corruptedRoots.has(root)) return
-  const res = await readTasksSafe(root)
-  if (res.corrupted) return
-  let changed = false
-  for (const list of res.file.lists) {
-    for (const task of list.tasks) {
-      if (task.id !== taskId) continue
-      changed = true
-      if (patch === null) {
-        task.sticky = null
-      } else {
-        const prev = task.sticky ?? { x: 0, y: 0, pinned: true }
-        task.sticky = { ...prev, ...patch }
-      }
-    }
-  }
-  if (!changed) return
-  const file = await writeTasks(root, res.file)
-  rememberWrite(tasksFileAbs(root), JSON.stringify(file, null, 2) + '\n')
-  broadcast(file)
   tasksChangedHook?.(root)
 }
 

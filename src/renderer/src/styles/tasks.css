@@ -327,32 +327,32 @@
 .tk-meta .pr{font-weight:600;color:var(--ink-2);letter-spacing:.02em;}
 .tk-meta .over{color:var(--ink);font-weight:600;}
 .tk-meta .rem{color:var(--ink);font-weight:600;}
-.tk-meta .stk{color:var(--ink);font-weight:600;}
+/* 清单行尾的便签开关：对齐桌面便签原型（24×24 / 6px 圆角 / 幽灵图标） */
 .tk-sticky-btn{
-  flex-shrink:0;width:24px;height:24px;margin-top:-2px;
-  border-radius:6px;display:grid;place-items:center;
+  flex-shrink:0;width:24px;height:24px;margin-top:-1px;
+  border:0;border-radius:6px;display:grid;place-items:center;
   color:var(--ink-4);background:transparent;
-  opacity:0;transition:opacity .12s,background .12s,color .12s;
-  cursor:grab;touch-action:none;
+  opacity:.55;transition:opacity .12s,background .12s,color .12s;
+  cursor:pointer;
 }
-.tk-row:hover .tk-sticky-btn,.tk-sticky-btn.on{opacity:1;}
-.tk-sticky-btn:hover{background:var(--active);color:var(--ink);}
-.tk-sticky-btn.on{color:var(--ink-2);}
-.tk-row.locate{animation:tk-locate 1.4s ease;}
+.tk-sticky-btn svg{width:14px;height:14px;display:block;}
+.tk-row:hover .tk-sticky-btn{opacity:1;}
+.tk-sticky-btn:hover{background:var(--active);color:var(--ink);opacity:1;}
+.tk-sticky-btn.on{opacity:1;color:var(--ink);background:var(--canvas);}
+.tk-sticky-btn.on:hover{background:var(--active);}
+.tk-sticky-btn.pulse{animation:tk-note-pulse .9s ease-out 2;}
+@keyframes tk-note-pulse{
+  0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ink) 36%,transparent);background:var(--active);color:var(--ink);opacity:1;}
+  100%{box-shadow:0 0 0 7px transparent;}
+}
+/* 便签定位：多条（在清单中查看）只用浅底色 + 左侧细条，不画粗框；
+   单条（定位某一条任务）才走脉冲高亮 */
+.tk-row.locate{background:color-mix(in srgb,var(--ink) 6%,transparent);box-shadow:inset 2px 0 0 var(--ink-3);}
+.tk-row.locate.locateOne{animation:tk-locate 1.4s ease;}
 @keyframes tk-locate{
-  0%,100%{box-shadow:none;}
-  20%,70%{box-shadow:0 0 0 2px var(--ink-2),0 0 0 7px var(--line-soft);}
+  0%,100%{box-shadow:inset 2px 0 0 transparent;background:transparent;}
+  15%,65%{box-shadow:inset 2px 0 0 var(--ink),0 0 0 1px color-mix(in srgb,var(--ink) 16%,transparent);background:color-mix(in srgb,var(--ink) 8%,transparent);}
 }
-.tk-note-ghost{
-  position:fixed;z-index:999;pointer-events:none;
-  transform:translate(-50%,-50%) rotate(-1.2deg);
-  width:250px;padding:12px 14px;border-radius:14px;
-  background:var(--paper);border:1px solid var(--line);
-  box-shadow:0 28px 60px -20px rgba(10,15,22,.45),0 10px 22px -12px rgba(10,15,22,.25);
-  color:var(--ink);
-}
-.tk-note-ghost .gh-title{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.tk-note-ghost .gh-sub{font-size:10.5px;color:var(--ink-3);margin-top:4px;}
 
 .tk-empty{
   padding:56px 20px;text-align:center;
@@ -768,6 +768,25 @@ body.tk-resizing{cursor:col-resize;user-select:none;}
   transition:all .15s;
 }
 .tk-tool:hover{border-color:var(--ink-3);color:var(--ink);background:var(--hover);}
+/* 清单顶部「桌面便签」按钮：与 .tk-tool 同尺寸，打开时为黑底白字并显示数量圆片 */
+.tk-note-tool{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:0 9px;line-height:1;
+}
+.tk-note-tool svg{width:13px;height:13px;display:block;flex-shrink:0;}
+.tk-note-tool.on{background:var(--ink);border-color:var(--ink);color:var(--paper);}
+.tk-note-tool.on:hover{background:var(--ink);border-color:var(--ink);color:var(--paper);opacity:.9;}
+.tk-note-count{
+  font-family:var(--font-mono);font-size:10px;line-height:1;
+  min-width:16px;height:16px;padding:0 4px;
+  display:inline-grid;place-items:center;
+  border-radius:999px;
+  background:var(--canvas);color:var(--ink-2);
+}
+.tk-note-tool.on .tk-note-count{
+  background:color-mix(in srgb,var(--paper) 22%,transparent);
+  color:var(--paper);
+}
 
 .tk-batch{
   display:flex;align-items:center;gap:6px;flex-wrap:wrap;

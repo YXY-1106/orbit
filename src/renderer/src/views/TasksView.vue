@@ -15,7 +15,7 @@ import {
   toggleSubOpen,
   updateTask
 } from '../stores/tasks'
-import type { RepeatRule, Task, TaskPriority, TaskStatus, TaskTrashEntry } from '../../../shared/types'
+import type { RepeatRule, StickyNoteFile, Task, TaskPriority, TaskStatus, TaskTrashEntry } from '../../../shared/types'
 import { useKeyCommand } from '../composables/useKeymap'
 
 /**
@@ -744,7 +744,6 @@ function metaOf(task: Task): string[] {
   if (task.subtasks.length) {
     out.push(`子任务 ${task.subtasks.filter((s) => s.done).length}/${task.subtasks.length}`)
   }
-  if (task.sticky && task.status !== 'done') out.push('桌面便签')
   if (task.repeat) out.push(T.REPEAT_LABEL[task.repeat])
   if (task.blockedBy) {
     const blocker = T.findTask(task.blockedBy)
@@ -816,68 +815,107 @@ function onDrop(e: DragEvent, id: string): void {
   dropTarget.value = null
 }
 
-function onDragEnd(e?: DragEvent): void {
-  const id = dragId.value
+function onDragEnd(_e?: DragEvent): void {
   dragId.value = null
   dropTarget.value = null
-  // 任务排序模式下把任务拖出主窗口外松手 → 在松手处生成桌面置顶便签
-  if (!id || !e) return
-  if (e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight) {
-    void openSticky(id, e.screenX - 150, e.screenY - 20)
-  }
 }
 
-/* ---------- 桌面置顶便签 ---------- */
+/* ---------- 桌面置顶便签（独立便签，从清单挑选任务放进去） ---------- */
 
-const noteDrag = ref<{ id: string; startX: number; startY: number; x: number; y: number; ghost: boolean } | null>(null)
-const locateId = ref<string | null>(null)
+const noteFile = ref<StickyNoteFile | null>(null)
+const noteOpen = ref(false)
+const locateIds = ref<string[]>([])
+/** 单条定位（高亮脉冲）还是多条定位（柔和底色，不画粗框） */
+const locateOne = ref(false)
+const notePulse = ref(false)
 let locateTimer = 0
+let pulseTimer = 0
 
-async function openSticky(id: string, x?: number, y?: number): Promise<void> {
-  const ok = await window.orbit.sticky.open(id, x, y)
-  if (ok) showToast('已拖出桌面置顶便签')
+const noteIds = computed(() => new Set(noteFile.value?.taskIds ?? []))
+/** 已选任务里仍然存在的数量（任务被删 / 归档后不计数） */
+const noteTaskCount = computed(() => {
+  let n = 0
+  for (const id of noteIds.value) {
+    const found = T.findTask(id)
+    if (found && !found.task.archived) n += 1
+  }
+  return n
+})
+
+function isInNote(id: string): boolean {
+  return noteIds.value.has(id)
 }
 
-function onNoteBtnDown(e: PointerEvent, id: string): void {
-  if (e.button !== 0) return
-  e.preventDefault()
-  e.stopPropagation()
-  const btn = e.currentTarget as HTMLElement
-  btn.setPointerCapture(e.pointerId)
-  noteDrag.value = { id, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, ghost: false }
-}
-
-function onNoteBtnMove(e: PointerEvent): void {
-  const d = noteDrag.value
-  if (!d) return
-  d.x = e.clientX
-  d.y = e.clientY
-  if (Math.hypot(d.x - d.startX, d.y - d.startY) > 8) d.ghost = true
-}
-
-async function onNoteBtnUp(e: PointerEvent): Promise<void> {
-  const d = noteDrag.value
-  noteDrag.value = null
-  const btn = e.currentTarget as HTMLElement
-  if (btn.hasPointerCapture?.(e.pointerId)) btn.releasePointerCapture(e.pointerId)
-  if (!d) return
-  if (!d.ghost) {
-    await openSticky(d.id)
-  } else if (d.x < 0 || d.y < 0 || d.x > window.innerWidth || d.y > window.innerHeight) {
-    await openSticky(d.id, e.screenX - 150, e.screenY - 20)
+async function loadStickyState(): Promise<void> {
+  try {
+    const file = await window.orbit.sticky.load()
+    noteFile.value = file
+    noteOpen.value = await window.orbit.sticky.isOpen()
+  } catch {
+    // 工作区未打开时忽略，清单页本身会显示空状态
   }
 }
 
-function onStickyLocate(id: string): void {
-  const item = T.findTask(id)
-  if (!item) return
+async function toggleStickyWindow(): Promise<void> {
+  if (noteOpen.value) {
+    window.orbit.sticky.close()
+    noteOpen.value = false
+    return
+  }
+  const ok = await window.orbit.sticky.open()
+  if (ok) noteOpen.value = true
+}
+
+/** 清单行尾的便签开关：把任务加入 / 移出桌面便签 */
+async function toggleNoteTask(task: Task): Promise<void> {
+  const cur = noteFile.value
+  if (!cur) return
+  const has = cur.taskIds.includes(task.id)
+  const taskIds = has ? cur.taskIds.filter((x) => x !== task.id) : [...cur.taskIds, task.id]
+  const saved = await window.orbit.sticky.update({ taskIds })
+  noteFile.value = saved
+  if (has) {
+    showToast(`已从便签移出「${task.title}」`)
+  } else {
+    showToast(`「${task.title}」已加入桌面便签`)
+    if (!noteOpen.value) {
+      const ok = await window.orbit.sticky.open()
+      if (ok) noteOpen.value = true
+    }
+  }
+}
+
+function applyLocate(ids: string[]): void {
+  const valid = ids.filter((id) => !!T.findTask(id))
+  if (!valid.length) return
   T.setMode('list')
-  T.setView(`list:${item.list.id}`)
-  tasks.selectedId = id
-  locateId.value = id
-  showToast(`已在清单中定位到「${item.task.title}」`)
+  if (valid.length === 1) {
+    const item = T.findTask(valid[0])!
+    T.setView(`list:${item.list.id}`)
+    tasks.selectedId = item.task.id
+    showToast(`已在清单中定位到「${item.task.title}」`)
+  } else {
+    tasks.q = ''
+    tasks.filterTag = ''
+    tasks.filterPrio = ''
+    tasks.onlyOverdue = false
+    T.setView('all')
+    showToast(`已在清单中高亮 ${valid.length} 项便签任务`)
+  }
+  locateIds.value = valid
+  locateOne.value = valid.length === 1
   window.clearTimeout(locateTimer)
-  locateTimer = window.setTimeout(() => (locateId.value = null), 1600)
+  locateTimer = window.setTimeout(() => {
+    locateIds.value = []
+    locateOne.value = false
+  }, 1600)
+}
+
+function pulsePickButtons(): void {
+  notePulse.value = true
+  window.clearTimeout(pulseTimer)
+  pulseTimer = window.setTimeout(() => (notePulse.value = false), 2100)
+  showToast('在清单里点任务右侧的便签图标，加入 / 移出桌面便签')
 }
 
 /* ---------- 看板拖拽改状态 ---------- */
@@ -1183,7 +1221,8 @@ useKeyCommand('tasks.close-detail', () => {
 
 let offTasks: (() => void) | null = null
 let offOpenView: (() => void) | null = null
-let offStickyLocate: (() => void) | null = null
+let offStickyChanged: (() => void) | null = null
+let offStickyAllDone: (() => void) | null = null
 /** 每 20 秒推一次的时钟 tick：让列表中「提醒已到点」这类依赖当前时间的文案自动刷新 */
 const clockTick = ref(0)
 let clockTimer = 0
@@ -1204,7 +1243,24 @@ onMounted(async () => {
     T.setMode('list')
     T.setView(view)
   })
-  offStickyLocate = window.orbit.sticky.onLocate(onStickyLocate)
+  offStickyChanged = window.orbit.sticky.onChanged((file) => {
+    noteFile.value = file
+    noteOpen.value = file.open
+  })
+  offStickyAllDone = window.orbit.sticky.onAllDone((n) => {
+    showToast(n > 0 ? `便签里的 ${n} 项任务全部完成` : '便签里的任务已全部完成')
+  })
+  void loadStickyState()
+  // 切到清单页之前到达的定位 / 去选择请求，挂载后补做
+  if (tasks.locateIds.length) {
+    const ids = [...tasks.locateIds]
+    tasks.locateIds = []
+    applyLocate(ids)
+  }
+  if (tasks.pickPulseAt) {
+    tasks.pickPulseAt = 0
+    pulsePickButtons()
+  }
   document.addEventListener('click', closeCtx)
   window.addEventListener('beforeunload', onBeforeUnload)
 })
@@ -1212,8 +1268,10 @@ onMounted(async () => {
 onUnmounted(() => {
   offTasks?.()
   offOpenView?.()
-  offStickyLocate?.()
+  offStickyChanged?.()
+  offStickyAllDone?.()
   window.clearTimeout(locateTimer)
+  window.clearTimeout(pulseTimer)
   document.removeEventListener('click', closeCtx)
   window.removeEventListener('beforeunload', onBeforeUnload)
   window.clearTimeout(toastTimer)
@@ -1237,6 +1295,33 @@ watch(
     if (prev) void T.finalizeTitle(prev)
     subDraft.value = ''
     void nextTick(growNote)
+  }
+)
+
+watch(
+  () => tasks.locateAt,
+  () => {
+    if (!tasks.locateIds.length) return
+    const ids = [...tasks.locateIds]
+    tasks.locateIds = []
+    applyLocate(ids)
+  }
+)
+
+watch(
+  () => tasks.pickPulseAt,
+  (at) => {
+    if (!at) return
+    tasks.pickPulseAt = 0
+    pulsePickButtons()
+  }
+)
+
+// 工作区切换后清单数据重新加载：便签状态跟着重读
+watch(
+  () => tasks.loaded,
+  (loaded) => {
+    if (loaded) void loadStickyState()
   }
 )
 
@@ -1366,6 +1451,20 @@ async function reloadAfterFix(): Promise<void> {
         <h2>{{ title }}</h2>
         <span class="cnt">{{ count }} 项</span>
         <div class="right">
+          <button
+            class="tk-tool tk-note-tool"
+            :class="{ on: noteOpen }"
+            :aria-pressed="noteOpen"
+            :data-tip="noteOpen ? '收起桌面便签' : '打开桌面便签'"
+            @click="toggleStickyWindow"
+          >
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.2" />
+              <path d="M5 6h6M5 8.5h6M5 11h3.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
+            </svg>
+            桌面便签
+            <span v-if="noteTaskCount" class="tk-note-count">{{ noteTaskCount }}</span>
+          </button>
           <button class="tk-tool" data-tip="每日清单提醒（今日待办 / 逾期摘要）" @click="openReminder">提醒</button>
           <button class="tk-tool" data-tip="完成趋势、清单完成率与专注统计" @click="openStats">统计</button>
           <input ref="searchInput" v-model="tasks.q" class="tk-search" type="text" placeholder="搜索任务…" />
@@ -1482,7 +1581,8 @@ async function reloadAfterFix(): Promise<void> {
                 :class="{
                   done: item.task.status === 'done',
                   sel: tasks.selectedId === item.task.id,
-                  locate: locateId === item.task.id,
+                  locate: locateIds.includes(item.task.id),
+                  locateOne: locateOne && locateIds.includes(item.task.id),
                   dragging: dragId === item.task.id,
                   dropbefore: dropTarget?.id === item.task.id && !dropTarget.after,
                   dropafter: dropTarget?.id === item.task.id && dropTarget.after
@@ -1510,7 +1610,7 @@ async function reloadAfterFix(): Promise<void> {
                   <div class="tk-title">{{ item.task.title }}</div>
                   <div class="tk-meta">
                     <template v-for="(m, idx) in metaOf(item.task)" :key="idx">
-                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒'), stk: m === '桌面便签' }">
+                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒') }">
                         {{ m }}
                       </span>
                     </template>
@@ -1543,16 +1643,13 @@ async function reloadAfterFix(): Promise<void> {
                 </div>
                 <button
                   class="tk-sticky-btn"
-                  :class="{ on: !!item.task.sticky }"
-                  data-tip="拖出桌面置顶便签（点击直接生成，按住拖出主窗可指定位置）"
-                  aria-label="拖出桌面便签"
-                  @pointerdown="onNoteBtnDown($event, item.task.id)"
-                  @pointermove="onNoteBtnMove"
-                  @pointerup="onNoteBtnUp"
-                  @pointercancel="onNoteBtnUp"
-                  @click.stop
+                  :class="{ on: isInNote(item.task.id), pulse: notePulse }"
+                  :data-tip="isInNote(item.task.id) ? '从便签移出' : '加入桌面便签'"
+                  :aria-label="isInNote(item.task.id) ? '从桌面便签移出' : '加入桌面便签'"
+                  :aria-pressed="isInNote(item.task.id)"
+                  @click.stop="toggleNoteTask(item.task)"
                 >
-                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
                     <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.2" />
                     <path d="M5 6h6M5 8.5h6M5 11h3.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" />
                   </svg>
@@ -1607,7 +1704,7 @@ async function reloadAfterFix(): Promise<void> {
                   <div class="tk-title">{{ item.task.title }}</div>
                   <div class="tk-meta">
                     <template v-for="(m, idx) in metaOf(item.task)" :key="idx">
-                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒'), stk: m === '桌面便签' }">
+                      <span :class="{ over: m.startsWith('逾期'), pr: m.startsWith('P'), tag: m.startsWith('#'), rem: m.startsWith('提醒') }">
                         {{ m }}
                       </span>
                     </template>
@@ -2192,14 +2289,6 @@ async function reloadAfterFix(): Promise<void> {
   </div>
 
   <!-- 撤销提示 -->
-  <div
-    v-if="noteDrag?.ghost"
-    class="tk-note-ghost"
-    :style="{ left: noteDrag.x + 'px', top: noteDrag.y + 'px' }"
-  >
-    <div class="gh-title">{{ T.findTask(noteDrag.id)?.task.title }}</div>
-    <div class="gh-sub">松手即可生成桌面置顶便签</div>
-  </div>
   <div class="tk-toast" :class="{ show: !!toastText }">
     <span>{{ toastText }}</span>
     <b v-if="undoAction" @click="doUndo">撤销</b>
